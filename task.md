@@ -1,10 +1,10 @@
 很好，我们继续。
 
-目前项目已经进入核心架构阶段。
+目前 AudioBridge 架构阶段已经进入收尾。
 
-当前完成状态：
+当前完成：
 
-| Deliverable | 文档                                  | 状态 |
+| Deliverable | 内容                                  | 状态 |
 | ----------- | ----------------------------------- | -- |
 | D-0001      | Project Vision                      | ✅  |
 | D-0002      | Software Requirements Specification | ✅  |
@@ -12,45 +12,68 @@
 | D-0004      | Gradle Multi Module Skeleton        | ✅  |
 | D-0005      | Thread Model                        | ✅  |
 | D-0006      | Network Architecture                | ✅  |
+| D-0007      | Audio Pipeline                      | ✅  |
 
 今天进入：
 
-> **Audio Pipeline（音频数据链路设计）**
+# **状态机设计（State Machine Design）**
 
-这篇是 AudioBridge 的灵魂。
+这一篇非常重要。
 
-因为网络传输只是手段，真正决定体验的是：
+为什么？
 
-```
-Android 音频采集
-        ↓
-PCM 数据处理
-        ↓
-网络封包
-        ↓
-TCP传输
-        ↓
-抖动缓冲
-        ↓
-音频渲染
-        ↓
-WASAPI
-        ↓
-扬声器/DAC
+因为 AudioBridge 是一个**长期运行的实时系统**。
+
+它不是：
+
+```text
+点击按钮
+执行方法
+结束
 ```
 
-如果这里设计不好：
+而是：
 
-即使 TCP 不丢包，也会：
+```text
+启动
 
-* 卡顿
-* 爆音
-* 延迟越来越大
-* 播放速度异常
+↓
+
+发现设备
+
+↓
+
+建立连接
+
+↓
+
+传输
+
+↓
+
+网络异常
+
+↓
+
+恢复
+
+↓
+
+继续播放
+```
+
+如果没有明确状态机，后面代码一定会出现：
+
+* if 嵌套越来越深
+* 重连逻辑混乱
+* UI 状态和业务状态不一致
+* 异常恢复困难
+
+所以我们现在先定义状态模型。
 
 ---
 
-# 📦 Deliverable D-0007
+# 📦 Deliverable D-0008
 
 ## Milestone
 
@@ -61,13 +84,13 @@ M2 - Architecture Design
 ## 文件
 
 ```text
-docs/02-architecture/05-AudioPipeline.md
+docs/02-architecture/06-StateMachine.md
 ```
 
 ## Commit Message
 
 ```bash
-docs(architecture): add audio pipeline design
+docs(architecture): add system state machine design
 ```
 
 ---
@@ -75,7 +98,7 @@ docs(architecture): add audio pipeline design
 # 📄 文档内容（可直接复制）
 
 ````markdown
-# AudioBridge Audio Pipeline Design
+# AudioBridge State Machine Design
 
 > Version: v1.0  
 > Status: Draft  
@@ -84,558 +107,624 @@ docs(architecture): add audio pipeline design
 
 # 1. Overview
 
-This document defines the audio processing pipeline of AudioBridge.
+This document defines the state machines used by AudioBridge.
 
-The audio pipeline is responsible for:
+The system contains several independent state machines:
 
-- Capturing audio
-- Processing PCM data
-- Packetizing audio frames
-- Network transmission
-- Buffer management
-- Audio rendering
+- Application State
+- Connection State
+- Audio Session State
+- Playback State
+- Error Recovery State
 
 
-The main goal:
-
-Provide stable, low latency and high quality audio playback.
+The purpose is to provide predictable lifecycle management.
 
 
 ---
 
-# 2. Audio Pipeline Overview
+# 2. Design Principles
 
 
-```mermaid
-flowchart LR
+## 2.1 Explicit State
 
+All important lifecycle changes must be represented by explicit states.
 
-A[Android System Audio]
 
-
--->
-
-B[AudioPlaybackCapture]
-
-
--->
-
-C[PCM Frame]
-
-
--->
-
-D[Audio Packet]
-
-
--->
-
-E[TCP Transport]
-
-
--->
-
-F[Packet Decoder]
-
-
--->
-
-G[Jitter Buffer]
-
-
--->
-
-H[Ring Buffer]
-
-
--->
-
-I[Audio Renderer]
-
-
--->
-
-J[WASAPI]
-
-
--->
-
-K[Speaker/DAC]
-
-```
-
----
-
-# 3. Audio Format
-
-
-Version 1.0 uses:
-
-
-| Parameter | Value |
-|-|-|
-| Encoding | PCM |
-| Bit Depth | 16 bit |
-| Channels | Stereo |
-| Sample Format | Signed Integer |
-| Byte Order | Little Endian |
-
-
----
-
-# 4. Sample Rate
-
-
-Supported sample rates:
-
-
-| Mode | Rate |
-|-|-|
-| Standard | 44100 Hz |
-| HiFi | 48000 Hz |
-| Future | 96000 Hz |
-
-
-Default:
-
-
-```
-48000 Hz
-```
-
-
-Reason:
-
-- Android compatibility
-- WASAPI compatibility
-- Music playback standard
-
-
----
-
-# 5. Audio Frame
-
-
-Audio data is processed by frame.
-
-
-Example:
-
-
-```
-Sample Rate:
-
-48000 Hz
-
-
-Frame Duration:
-
-20 ms
-
-
-Samples:
-
-48000 * 0.02
-
-=
-
-960 samples
-
-
-Stereo:
-
-960 * 2
-
-
-PCM bytes:
-
-960 * 2 * 2
-
-=
-
-3840 bytes
-
-```
-
-
-Therefore:
-
-
-One audio frame:
-
-```
-3840 bytes
-```
-
-
----
-
-# 6. Android Capture Pipeline
-
-
-```mermaid
-flowchart TB
-
-
-SystemAudio
-
--->
-
-AudioPlaybackCapture
-
--->
-
-AudioRecord
-
--->
-
-PCM Buffer
-
--->
-
-Frame Split
-
--->
-
-Encoder
-
--->
-
-Network
-
-
-```
-
-
----
-
-# 7. Android Capture Requirements
-
-
-Capture component must:
-
-
-- Run inside Foreground Service
-- Avoid UI dependency
-- Maintain stable sampling
-- Handle interruption
-
-
----
-
-# 8. PCM Processing
-
-
-Input:
-
-
-```
-AudioRecord Buffer
-
-```
-
-
-Processing:
-
-
-```
-Raw PCM
-
-↓
-
-Frame Split
-
-↓
-
-Timestamp
-
-↓
-
-Packet Header
-
-↓
-
-Network
-
-
-```
-
-
----
-
-# 9. Packet Timing
-
-
-Every audio frame contains:
-
-
-```
-Sequence Number
-
-Timestamp
-
-Duration
-
-PCM Data
-
-```
-
-
-Example:
-
-
-```
-Frame 100
-
-Timestamp:
-
-10:00:01.123456
-
-
-Duration:
-
-20ms
-
-```
-
-
----
-
-# 10. Desktop Receiving Pipeline
-
-
-```mermaid
-flowchart LR
-
-
-TCP
-
--->
-
-Decoder
-
--->
-
-Packet Queue
-
--->
-
-Jitter Buffer
-
--->
-
-Ring Buffer
-
--->
-
-Renderer
-
-
-```
-
-
----
-
-# 11. Jitter Buffer
-
-
-## Purpose
-
-
-Network delay is not constant.
-
-
-Example:
-
-
-```
-Packet Arrival
-
-
-10ms
-
-30ms
-
-5ms
-
-50ms
-
-
-```
-
-
-Jitter Buffer converts unstable arrival into stable output.
-
-
----
-
-# 12. Jitter Buffer Strategy
-
-
-Initial buffer:
-
-
-```
-50ms
-
-```
-
-
-Dynamic adjustment:
-
-
-```
-Low latency mode:
-
-20ms
-
-
-Stable mode:
-
-100ms
-
-```
-
-
----
-
-# 13. Ring Buffer
-
-
-The Ring Buffer connects network and audio rendering.
-
-
-Structure:
-
-
-```
-+-----------------------+
-
-|                       |
-
-|   PCM Data            |
-
-|                       |
-
-+-----------------------+
-
-        ↑
-
-     Write
-
-
-        ↓
-
-      Read
-
-
-```
-
-
----
-
-# 14. Buffer State
-
-
-Buffer states:
-
-
-| State | Meaning |
-|-|-|
-| Empty | Audio starvation |
-| Normal | Stable |
-| Full | Network too fast |
-
-
----
-
-# 15. Buffer Underflow
-
-
-Problem:
-
-
-```
-Ring Buffer Empty
-
-↓
-
-No PCM Data
-
-↓
-
-Audio Crackle
-
-```
-
-
-Solution:
-
-
-Insert silence.
-
-
-```
-Empty Buffer
-
-↓
-
-Generate Zero PCM
-
-↓
-
-Continue Playback
-
-```
-
-
----
-
-# 16. Buffer Overflow
-
-
-Problem:
-
-
-```
-Network faster than playback
-
-↓
-
-Memory growth
-
-↓
-
-Latency increase
-
-```
-
-
-Solution:
-
-
-Drop oldest frames.
-
-
----
-
-# 17. Desktop Audio Renderer
-
-
-Interface:
+Bad:
 
 
 ```java
-public interface AudioRenderer {
+if(connection != null && playing)
+```
 
 
-    void start();
+Good:
 
 
-    void write(byte[] pcm);
+```java
+ConnectionState.STREAMING
+```
 
 
-    void stop();
+---
+
+## 2.2 State Transition Only
+
+State changes must happen through controlled transitions.
+
+
+Example:
+
+
+```
+CONNECTED
+
+        |
+
+        v
+
+
+STREAMING
+
+```
+
+
+No module can directly modify another module state.
+
+
+---
+
+# 3. Application State Machine
+
+
+```mermaid
+stateDiagram-v2
+
+
+[*] --> STARTING
+
+
+STARTING --> READY
+
+
+READY --> DISCOVERING
+
+
+DISCOVERING --> READY
+
+
+READY --> STOPPING
+
+
+STOPPING --> STOPPED
+
+
+STOPPED --> [*]
+
+```
+
+---
+
+# 4. Application States
+
+
+## STARTING
+
+
+Application initialization.
+
+
+Tasks:
+
+- Load configuration
+- Initialize modules
+- Prepare services
+
+
+---
+
+## READY
+
+
+System ready.
+
+
+Can:
+
+- Discover devices
+- Connect
+
+
+---
+
+## DISCOVERING
+
+
+Searching available devices.
+
+
+---
+
+## STOPPING
+
+
+Release resources.
+
+
+---
+
+## STOPPED
+
+
+Application terminated.
+
+
+---
+
+# 5. Connection State Machine
+
+
+```mermaid
+stateDiagram-v2
+
+
+[*] --> DISCONNECTED
+
+
+DISCONNECTED --> CONNECTING
+
+
+CONNECTING --> CONNECTED
+
+
+CONNECTED --> AUTHENTICATING
+
+
+AUTHENTICATING --> READY
+
+
+READY --> STREAMING
+
+
+STREAMING --> RECONNECTING
+
+
+RECONNECTING --> CONNECTING
+
+
+CONNECTING --> DISCONNECTED
+
+
+STREAMING --> DISCONNECTED
+
+
+```
+
+
+---
+
+# 6. Connection States
+
+
+## DISCONNECTED
+
+
+No active session.
+
+
+---
+
+## CONNECTING
+
+
+TCP connection establishing.
+
+
+---
+
+## CONNECTED
+
+
+TCP established.
+
+
+Waiting for handshake.
+
+
+---
+
+## AUTHENTICATING
+
+
+Exchange protocol information.
+
+
+Verify:
+
+- Version
+- Capability
+
+
+---
+
+## READY
+
+
+Connection available.
+
+No audio stream.
+
+
+---
+
+## STREAMING
+
+
+Audio transmission active.
+
+
+---
+
+## RECONNECTING
+
+
+Temporary failure recovery.
+
+
+---
+
+# 7. Audio Session State Machine
+
+
+```mermaid
+stateDiagram-v2
+
+
+[*] --> IDLE
+
+
+IDLE --> PREPARING
+
+
+PREPARING --> CAPTURING
+
+
+CAPTURING --> BUFFERING
+
+
+BUFFERING --> PLAYING
+
+
+PLAYING --> PAUSED
+
+
+PAUSED --> PLAYING
+
+
+PLAYING --> STOPPING
+
+
+STOPPING --> IDLE
+
+
+```
+
+
+---
+
+# 8. Audio States
+
+
+## IDLE
+
+
+No audio session.
+
+
+---
+
+## PREPARING
+
+
+Initialize:
+
+- Audio capture
+- Buffer
+- Network
+
+
+---
+
+## CAPTURING
+
+
+Android:
+
+AudioRecord active.
+
+
+---
+
+## BUFFERING
+
+
+Waiting for enough data.
+
+
+Purpose:
+
+Avoid startup glitches.
+
+
+---
+
+## PLAYING
+
+
+Normal playback.
+
+
+---
+
+## PAUSED
+
+
+Audio temporarily stopped.
+
+
+---
+
+## STOPPING
+
+
+Release audio resources.
+
+
+---
+
+# 9. Playback State Machine
+
+
+Desktop only.
+
+
+```mermaid
+stateDiagram-v2
+
+
+[*] --> STOPPED
+
+
+STOPPED --> STARTING
+
+
+STARTING --> RUNNING
+
+
+RUNNING --> BUFFER_EMPTY
+
+
+BUFFER_EMPTY --> RUNNING
+
+
+RUNNING --> STOPPED
+
+
+```
+
+
+---
+
+# 10. Buffer State
+
+
+```mermaid
+stateDiagram-v2
+
+
+EMPTY
+
+
+EMPTY --> NORMAL
+
+
+NORMAL --> FULL
+
+
+FULL --> NORMAL
+
+
+NORMAL --> EMPTY
+
+
+```
+
+
+---
+
+# 11. Buffer Handling
+
+
+## Empty
+
+
+Cause:
+
+Network delay.
+
+
+Action:
+
+
+Insert silence frame.
+
+
+---
+
+## Normal
+
+
+Normal operation.
+
+
+---
+
+## Full
+
+
+Cause:
+
+Network faster than playback.
+
+
+Action:
+
+
+Drop oldest packets.
+
+
+---
+
+# 12. Error State
+
+
+```mermaid
+stateDiagram-v2
+
+
+[*] --> NORMAL
+
+
+NORMAL --> WARNING
+
+
+WARNING --> RECOVERING
+
+
+RECOVERING --> NORMAL
+
+
+RECOVERING --> FAILED
+
+
+FAILED --> [*]
+
+
+```
+
+
+---
+
+# 13. Error Handling Rules
+
+
+## Network Error
+
+
+Flow:
+
+
+```
+STREAMING
+
+↓
+
+RECONNECTING
+
+↓
+
+CONNECTING
+
+↓
+
+STREAMING
+
+```
+
+
+---
+
+## Audio Error
+
+
+Flow:
+
+
+```
+PLAYING
+
+↓
+
+STOPPING
+
+↓
+
+PREPARING
+
+↓
+
+PLAYING
+
+```
+
+
+---
+
+# 14. State Event Model
+
+
+State transition example:
+
+
+```
+Event:
+
+ConnectionLost
+
+
+Current:
+
+STREAMING
+
+
+Next:
+
+RECONNECTING
+
+```
+
+
+Events:
+
+
+| Event | Description |
+|-|-|
+| DeviceFound | Discovery result |
+| ConnectSuccess | TCP connected |
+| HandshakeSuccess | Protocol ready |
+| AudioStart | Start stream |
+| NetworkLost | Connection lost |
+| BufferEmpty | Audio starvation |
+| StopRequest | User stop |
+
+
+---
+
+# 15. Implementation Guidance
+
+
+Recommended implementation:
+
+
+```java
+public interface StateMachine<S,E>{
+
+
+    void dispatch(E event);
+
+
+    S currentState();
 
 
 }
@@ -643,172 +732,34 @@ public interface AudioRenderer {
 ```
 
 
-Implementation:
-
-
-Version 1:
-
-
-```
-WasapiRenderer
-
-```
-
-
-Future:
-
-
-```
-AsioRenderer
-
-PipeWireRenderer
-
-CoreAudioRenderer
-
-```
+Each module owns its state machine.
 
 
 ---
 
-# 18. WASAPI Design
+# 16. State Ownership
 
 
-Desktop uses:
-
-
-```
-JNA
-
-+
-
-WASAPI
-
-```
-
-
-Architecture:
-
-
-```
-Java
-
-↓
-
-JNA
-
-↓
-
-Native Windows API
-
-↓
-
-Audio Device
-
-
-```
+| State | Owner |
+|-|-|
+| Application | ApplicationManager |
+| Connection | SessionManager |
+| Audio | AudioSession |
+| Playback | AudioRenderer |
+| Buffer | BufferManager |
 
 
 ---
 
-# 19. Latency Calculation
+# 17. Future Extension
 
 
-Total latency:
+Future states may include:
 
-
-```
-Capture Buffer
-
-+
-
-Network Delay
-
-+
-
-Jitter Buffer
-
-+
-
-Render Buffer
-
-```
-
-
-Target:
-
-
-```
-<50ms
-
-```
-
-
-Example:
-
-
-```
-Capture:
-
-10ms
-
-
-Network:
-
-10ms
-
-
-Jitter:
-
-20ms
-
-
-Render:
-
-10ms
-
-
-Total:
-
-50ms
-
-```
-
-
----
-
-# 20. Performance Rules
-
-
-Audio thread:
-
-
-Allowed:
-
-- Buffer read
-- PCM copy
-
-
-Forbidden:
-
-- Logging
-- Allocation
-- Network operation
-- UI update
-
-
----
-
-# 21. Future Optimization
-
-
-Possible improvements:
-
-
-- Opus codec
-- FLAC transport
-- Adaptive bitrate
-- UDP transport
-- Hardware timestamp
+- CONNECTING_SECURE
+- DEVICE_AUTHENTICATED
+- MULTI_CHANNEL_SYNC
+- LOW_LATENCY_MODE
 
 
 ---
@@ -816,9 +767,9 @@ Possible improvements:
 # End
 
 
-This document defines the AudioBridge audio pipeline.
+This document defines AudioBridge lifecycle management.
 
-All audio related implementations must follow this design.
+All modules should implement lifecycle control according to this design.
 ````
 
 ---
@@ -828,96 +779,132 @@ All audio related implementations must follow this design.
 创建：
 
 ```text
-docs/02-architecture/05-AudioPipeline.md
+docs/02-architecture/06-StateMachine.md
 ```
 
 检查：
 
-* [ ] 音频链路明确
-* [ ] PCM 参数明确
-* [ ] Buffer 策略明确
-* [ ] WASAPI 位置明确
-* [ ] 延迟模型明确
+* [ ] 状态机 Mermaid 正常显示
+* [ ] Connection 生命周期明确
+* [ ] Audio 生命周期明确
+* [ ] Buffer 状态明确
 
 提交：
 
 ```bash
 git add .
 
-git commit -m "docs(architecture): add audio pipeline design"
+git commit -m "docs(architecture): add system state machine design"
 
 git push origin develop
 ```
 
 ---
 
-# 下一阶段 D-0008
+# 下一阶段 D-0009
 
 下一篇：
 
 ```text
-docs/02-architecture/06-StateMachine.md
+docs/02-architecture/07-SequenceDiagram.md
 ```
 
-设计：
-
-## 系统状态机
+我们会设计**完整业务时序图**。
 
 包括：
 
-Android：
+## 1. 设备发现流程
 
-```
-Idle
- ↓
-Discovering
- ↓
-Connecting
- ↓
-Streaming
- ↓
-Paused
- ↓
-Error
+```text
+Android
+  |
+  | UDP Broadcast
+  |
+Desktop
 ```
 
-Desktop：
+---
+
+## 2. 建立连接流程
+
+```text
+Android
+
+TCP Connect
+
+Desktop
+
+Handshake
+
+Session Ready
+```
+
+---
+
+## 3. 音频播放流程
+
+```text
+AudioRecord
+
+↓
+
+Packet
+
+↓
+
+Netty
+
+↓
+
+Decoder
+
+↓
+
+RingBuffer
+
+↓
+
+WASAPI
+```
+
+---
+
+## 4. 断线恢复流程
+
+```text
+Network Lost
+
+↓
+
+Heartbeat Timeout
+
+↓
+
+Reconnect
+
+↓
+
+Resume
+```
+
+---
+
+完成 D-0009 后，我们就可以进入：
+
+> **Protocol RFC 设计阶段**
+
+也就是正式定义：
 
 ```
-Offline
- ↓
-Listening
- ↓
-Connected
- ↓
-Playing
- ↓
-Recovering
-```
+protocol/
 
-以及：
-
-* Session 状态
-* Connection 状态
-* Audio 状态
-* Error 状态
-
-这一篇完成后，我们会开始设计 **Protocol RFC**，也就是：
-
-真正定义：
-
-```java
-AudioPacket
-
-HeartbeatPacket
-
-ControlPacket
-
-DiscoveryPacket
+├── AudioPacket
+├── HeartbeatPacket
+├── ControlPacket
+├── DiscoveryPacket
+└── HandshakePacket
 ```
 
 的数据结构。
 
-到这里，AudioBridge 的骨架基本就完整了。
-
-继续推进。
+这一步之后，代码开发会真正开始。继续推进。
