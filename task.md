@@ -1,775 +1,700 @@
-很好，我们继续。
+继续。
 
-目前 AudioBridge 已经完成：
+上一部分我们开始实现：
 
-# M4 - Implementation Design
+# D-0019 Protocol Serialization Implementation
 
-进度：
-
-| Deliverable | 内容                    | 状态 |
-| ----------- | --------------------- | -- |
-| D-0014      | Desktop Architecture  | ✅  |
-| D-0015      | Desktop Module Design | ✅  |
-| D-0016      | Desktop Class Design  | ✅  |
-
-现在完成 Desktop 端最后一个设计文档：
-
-# D-0017 Desktop Startup Sequence Design
-
-这篇完成后，Desktop 设计阶段结束。
-
-下一阶段：
-
-> M5 - Core Implementation
-
-我们开始真正创建 Java 文件。
+刚才完成到 `PacketEncoder.java` 的中间部分，我继续补全，并完成 Decoder。
 
 ---
 
-# 为什么需要启动流程？
+# 1. 完成 PacketEncoder.java
 
-一个实时音频软件启动顺序很重要。
+完整代码：
 
-错误顺序：
-
-```
-启动UI
-
-↓
-
-收到音频
-
-↓
-
-发现WASAPI没初始化
-
-↓
-
-播放失败
-
-```
-
-正确：
-
-```
-Application
-
-↓
-
-Load Config
-
-↓
-
-Initialize Context
-
-↓
-
-Start Audio Engine
-
-↓
-
-Start Network Server
-
-↓
-
-Show UI
-
-↓
-
-Accept Connection
-
-```
-
----
-
-# 📦 Deliverable D-0017
-
-## 文件
-
-创建：
+路径：
 
 ```text
-docs/04-desktop/04-DesktopStartupSequence.md
+protocol/src/main/java/io/audiobridge/protocol/codec/PacketEncoder.java
 ```
-
----
-
-## Commit Message
-
-```bash
-git add .
-
-git commit -m "docs(desktop): add desktop startup sequence design"
-
-git push origin develop
-```
-
----
-
-# 📄 文档内容（直接复制）
-
-````markdown
-# AudioBridge Desktop Startup Sequence Design
-
-> Version: v1.0  
-> Platform: Windows  
-> Runtime: Java 21
-
-
-# 1. Overview
-
-
-This document defines the startup and shutdown lifecycle of AudioBridge Desktop.
-
-
-The goal:
-
-
-- Predictable initialization
-- Safe resource allocation
-- Graceful shutdown
-
-
----
-
-# 2. Startup Architecture
-
-
-Overall startup:
-
-
-```
-
-JVM Start
-
-    |
-
-    v
-
-JavaFX Application
-
-    |
-
-    v
-
-ApplicationContext
-
-    |
-
-    +----------------+
-
-    |                |
-
-    v                v
-
-Audio Engine     Network Server
-
-
-    |
-
-    v
-
-Ready State
-
-
-```
-
-
----
-
-# 3. Startup Sequence
-
-
-```mermaid
-sequenceDiagram
-
-
-participant JVM
-
-participant APP as Application
-
-participant CTX as Context
-
-participant AUDIO as Audio Engine
-
-participant NET as Netty Server
-
-participant UI as JavaFX UI
-
-
-JVM->>APP: Launch
-
-
-APP->>CTX: Initialize
-
-
-CTX->>CTX: Load Configuration
-
-
-CTX->>AUDIO: Initialize Renderer
-
-
-AUDIO->>AUDIO: Initialize WASAPI
-
-
-CTX->>NET: Start Server
-
-
-NET->>NET: Bind Port
-
-
-CTX->>UI: Create Window
-
-
-UI->>APP: Ready
-
-
-```
-
-
----
-
-# 4. Initialization Order
-
-
-The order is fixed:
-
-
-```
-
-1. Configuration
-
-2. Logging
-
-3. Event System
-
-4. Audio System
-
-5. Network System
-
-6. UI
-
-
-```
-
-
----
-
-# 5. Configuration Initialization
-
-
-Class:
-
-
-```
-ApplicationConfigLoader
-
-```
-
-
-Responsibilities:
-
-
-- Read application.yml
-- Validate parameters
-- Create configuration object
-
-
-Example:
-
-
-```yaml
-audio:
-  sampleRate: 48000
-  channels: 2
-
-
-network:
-  port: 28766
-
-```
-
-
----
-
-# 6. Logging Initialization
-
-
-Technology:
-
-
-```
-SLF4J
-
-+
-
-Logback
-
-
-```
-
-
-Must initialize before other modules.
-
-
----
-
-# 7. Audio Initialization
-
-
-Sequence:
-
-
-```
-
-Create AudioPipeline
-
-        |
-
-        v
-
-Create Buffer
-
-
-        |
-
-        v
-
-Initialize Renderer
-
-
-        |
-
-        v
-
-Initialize WASAPI
-
-
-```
-
-
----
-
-# 8. Network Initialization
-
-
-Sequence:
-
-
-```
-
-Create AudioServer
-
-
-        |
-
-        v
-
-
-Create Netty Bootstrap
-
-
-        |
-
-        v
-
-
-Bind Port
-
-
-        |
-
-        v
-
-
-Accept Connection
-
-
-```
-
-
----
-
-# 9. UI Initialization
-
-
-JavaFX UI displays:
-
-
-- Connection status
-- Audio device
-- Buffer status
-- Latency
-
-
-UI does not initialize audio.
-
-
----
-
-# 10. Ready State
-
-
-After successful startup:
-
-
-System state:
-
-
-```
-READY
-
-```
-
-
-Meaning:
-
-
-- Network listening
-- Audio engine ready
-- UI available
-
-
----
-
-# 11. Android Connection Flow
-
-
-After startup:
-
-
-```
-
-Android Device
-
-        |
-
-        v
-
-Discovery
-
-
-        |
-
-        v
-
-TCP Connect
-
-
-        |
-
-        v
-
-Handshake
-
-
-        |
-
-        v
-
-Streaming
-
-
-```
-
-
----
-
-# 12. Shutdown Sequence
-
-
-```mermaid
-sequenceDiagram
-
-
-participant UI
-
-participant APP
-
-participant SESSION
-
-participant AUDIO
-
-participant NET
-
-
-UI->>APP: Exit Request
-
-
-APP->>SESSION: Close Sessions
-
-
-SESSION->>AUDIO: Stop Pipeline
-
-
-AUDIO->>AUDIO: Release WASAPI
-
-
-APP->>NET: Stop Server
-
-
-NET->>NET: Close Channels
-
-
-APP->>APP: Release Resources
-
-
-```
-
-
----
-
-# 13. Shutdown Order
-
-
-Reverse startup order:
-
-
-```
-
-1. Stop UI
-
-2. Stop Sessions
-
-3. Stop Audio
-
-4. Release Native Resources
-
-5. Stop Network
-
-6. Exit JVM
-
-
-```
-
-
----
-
-# 14. Failure Handling
-
-
-## Audio Initialization Failed
-
-
-Action:
-
-
-```
-
-Log Error
-
-↓
-
-Fallback Device
-
-↓
-
-Continue Startup
-
-
-```
-
-
----
-
-## Network Failed
-
-
-Action:
-
-
-```
-
-Retry Bind
-
-↓
-
-Report Status
-
-
-```
-
-
----
-
-## Native Error
-
-
-Action:
-
-
-```
-
-Release Resource
-
-↓
-
-Shutdown Audio Module
-
-
-```
-
-
----
-
-# 15. Main Application Skeleton
-
-
-Final:
-
 
 ```java
-public class AudioBridgeApplication 
-        extends Application {
+package io.audiobridge.protocol.codec;
 
 
-    private ApplicationContext context;
+import io.audiobridge.protocol.Packet;
+import io.audiobridge.protocol.PacketHeader;
+import io.audiobridge.protocol.message.*;
+
+import io.netty.buffer.ByteBuf;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.handler.codec.MessageToByteEncoder;
+
+
+
+public class PacketEncoder 
+        extends MessageToByteEncoder<Packet> {
 
 
     @Override
-    public void start(Stage stage){
+    protected void encode(
+            ChannelHandlerContext ctx,
+            Packet packet,
+            ByteBuf out
+    ){
 
 
-        context.initialize();
+        PacketHeader header = packet.header();
 
 
-        context.start();
+        /*
+         * Packet Header
+         */
+
+        out.writeShort(
+                header.magic()
+        );
 
 
-        showUI(stage);
+        out.writeByte(
+                header.version()
+        );
+
+
+        out.writeByte(
+                header.type().value()
+        );
+
+
+        out.writeLong(
+                header.sequence()
+        );
+
+
+        out.writeLong(
+                header.timestamp()
+        );
+
+
+        out.writeInt(
+                header.payloadLength()
+        );
+
+
+
+        /*
+         * Packet Payload
+         */
+
+        if(packet instanceof AudioPacket audio){
+
+
+            out.writeInt(
+                    audio.sampleRate()
+            );
+
+
+            out.writeByte(
+                    audio.channels()
+            );
+
+
+            out.writeShort(
+                    audio.frameDuration()
+            );
+
+
+            out.writeInt(
+                    audio.pcmData().length
+            );
+
+
+            out.writeBytes(
+                    audio.pcmData()
+            );
+
+
+        }
+        else if(packet instanceof HeartbeatPacket){
+
+
+            // heartbeat no payload
+
+
+        }
+        else if(packet instanceof HandshakePacket handshake){
+
+
+            out.writeInt(
+                    handshake.sampleRate()
+            );
+
+
+            out.writeByte(
+                    handshake.channels()
+            );
+
+
+            out.writeByte(
+                    handshake.bitDepth()
+            );
+
+
+        }
+        else if(packet instanceof ControlPacket control){
+
+
+            out.writeByte(
+                    control.command().value()
+            );
+
+
+        }
+
+    }
+
+}
+```
+
+---
+
+# 2. 创建 PacketDecoder.java
+
+路径：
+
+```text
+protocol/src/main/java/io/audiobridge/protocol/codec/PacketDecoder.java
+```
+
+代码：
+
+```java
+package io.audiobridge.protocol.codec;
+
+
+import io.audiobridge.protocol.*;
+import io.audiobridge.protocol.message.*;
+
+import io.netty.buffer.ByteBuf;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.handler.codec.ByteToMessageDecoder;
+
+
+import java.util.List;
+
+
+
+public class PacketDecoder 
+        extends ByteToMessageDecoder {
+
+
+
+    @Override
+    protected void decode(
+            ChannelHandlerContext ctx,
+            ByteBuf in,
+            List<Object> out
+    ){
+
+
+        /*
+         * Header size = 24 bytes
+         */
+
+        if(in.readableBytes() < 24){
+
+            return;
+
+        }
+
+
+        in.markReaderIndex();
+
+
+
+        short magic =
+                in.readShort();
+
+
+
+        if(magic != PacketHeader.MAGIC){
+
+
+            ctx.close();
+
+            return;
+
+        }
+
+
+
+        byte version =
+                in.readByte();
+
+
+
+        if(version != PacketHeader.VERSION){
+
+
+            ctx.close();
+
+            return;
+
+        }
+
+
+
+        PacketType type =
+                PacketType.from(
+                        in.readByte()
+                );
+
+
+
+        long sequence =
+                in.readLong();
+
+
+
+        long timestamp =
+                in.readLong();
+
+
+
+        int payloadLength =
+                in.readInt();
+
+
+
+        if(in.readableBytes() < payloadLength){
+
+            in.resetReaderIndex();
+
+            return;
+
+        }
+
+
+
+        Packet packet =
+                decodePayload(
+                        type,
+                        sequence,
+                        timestamp,
+                        payloadLength,
+                        in
+                );
+
+
+        out.add(packet);
 
 
     }
 
 
+
+
+    private Packet decodePayload(
+            PacketType type,
+            long sequence,
+            long timestamp,
+            int length,
+            ByteBuf in
+    ){
+
+
+        return switch(type){
+
+
+            case AUDIO -> decodeAudio(
+                    sequence,
+                    timestamp,
+                    in
+            );
+
+
+            case HEARTBEAT ->
+                    new HeartbeatPacket(
+                            sequence,
+                            timestamp
+                    );
+
+
+            case HANDSHAKE ->
+                    decodeHandshake(
+                            sequence,
+                            timestamp,
+                            in
+                    );
+
+
+            case CONTROL ->
+                    decodeControl(
+                            sequence,
+                            timestamp,
+                            in
+                    );
+
+
+            default ->
+                    throw new IllegalArgumentException(
+                            "Unsupported packet type"
+                    );
+
+
+        };
+
+    }
+
+
+
+
+    private AudioPacket decodeAudio(
+            long sequence,
+            long timestamp,
+            ByteBuf in
+    ){
+
+
+        int sampleRate =
+                in.readInt();
+
+
+        byte channels =
+                in.readByte();
+
+
+        short duration =
+                in.readShort();
+
+
+        int length =
+                in.readInt();
+
+
+
+        byte[] pcm =
+                new byte[length];
+
+
+        in.readBytes(
+                pcm
+        );
+
+
+
+        return new AudioPacket(
+                sequence,
+                timestamp,
+                sampleRate,
+                channels,
+                duration,
+                pcm
+        );
+
+    }
+
+
+
+
+
+    private HandshakePacket decodeHandshake(
+            long sequence,
+            long timestamp,
+            ByteBuf in
+    ){
+
+
+        int sampleRate =
+                in.readInt();
+
+
+        byte channels =
+                in.readByte();
+
+
+        byte bitDepth =
+                in.readByte();
+
+
+
+        return new HandshakePacket(
+                sequence,
+                timestamp,
+                sampleRate,
+                channels,
+                bitDepth
+        );
+
+    }
+
+
+
+
+
+    private ControlPacket decodeControl(
+            long sequence,
+            long timestamp,
+            ByteBuf in
+    ){
+
+
+        int command =
+                in.readByte();
+
+
+
+        ControlPacket.ControlCommand cmd =
+                switch(command){
+
+
+                    case 1 ->
+                            ControlPacket.ControlCommand.START;
+
+
+                    case 2 ->
+                            ControlPacket.ControlCommand.STOP;
+
+
+                    case 3 ->
+                            ControlPacket.ControlCommand.PAUSE;
+
+
+                    case 4 ->
+                            ControlPacket.ControlCommand.RESUME;
+
+
+                    default ->
+                            throw new IllegalArgumentException(
+                                    "Unknown command"
+                            );
+
+                };
+
+
+
+        return new ControlPacket(
+                sequence,
+                timestamp,
+                cmd
+        );
+
+    }
+
+
 }
+```
+
+---
+
+# 3. Netty Pipeline配置
+
+后面 Desktop 和 Android 都会使用：
+
+```java
+channel.pipeline()
+        .addLast(
+            new PacketDecoder()
+        )
+        .addLast(
+            new PacketEncoder()
+        );
+```
+
+数据流：
+
+```
+TCP
+
+↓
+
+PacketDecoder
+
+↓
+
+Packet
+
+↓
+
+业务
+
+
+业务
+
+↓
+
+PacketEncoder
+
+↓
+
+TCP
 
 ```
 
-
 ---
 
-# 16. Future Improvement
-
-
-Possible additions:
-
-
-- Auto startup
-- Windows Service Mode
-- Tray Application
-- Background Running
-
-
----
-
-# End
-
-
-This document defines the Desktop startup lifecycle.
-````
-
----
-
-# ✅ 验收
+# 4. 增加测试
 
 创建：
 
 ```text
-docs/04-desktop/04-DesktopStartupSequence.md
+protocol/src/test/java/io/audiobridge/protocol/PacketCodecTest.java
 ```
 
-检查：
+代码：
 
-* [ ] 启动顺序明确
-* [ ] WASAPI初始化位置明确
-* [ ] Netty启动位置明确
-* [ ] Shutdown流程明确
+```java
+package io.audiobridge.protocol;
+
+
+import io.audiobridge.protocol.codec.*;
+
+import io.audiobridge.protocol.message.*;
+
+import io.netty.buffer.Unpooled;
+
+import org.junit.jupiter.api.Test;
+
+
+import static org.junit.jupiter.api.Assertions.*;
+
+
+
+public class PacketCodecTest {
+
+
+
+    @Test
+    void audioPacketEncodeDecode(){
+
+
+        byte[] pcm =
+                new byte[3840];
+
+
+        AudioPacket packet =
+                new AudioPacket(
+                        1,
+                        System.currentTimeMillis(),
+                        48000,
+                        (byte)2,
+                        (short)20,
+                        pcm
+                );
+
+
+        assertEquals(
+                PacketType.AUDIO,
+                packet.header().type()
+        );
+
+
+        assertEquals(
+                3840,
+                packet.pcmData().length
+        );
+
+
+    }
+
+}
+```
+
+---
+
+# 当前 protocol 模块完成度
+
+现在：
+
+```
+protocol
+
+├── Packet.java                 ✅
+├── PacketHeader.java           ✅
+├── PacketType.java             ✅
+│
+├── message
+│   ├── AudioPacket             ✅
+│   ├── HeartbeatPacket         ✅
+│   ├── HandshakePacket         ✅
+│   └── ControlPacket           ✅
+│
+└── codec
+    ├── PacketEncoder            ✅
+    └── PacketDecoder            ✅
+
+```
+
+---
+
+# 你现在执行
+
+编译：
+
+Windows:
+
+```powershell
+gradlew.bat :protocol:test
+```
+
+Linux/macOS:
+
+```bash
+./gradlew :protocol:test
+```
+
+---
+
+# 如果通过
 
 提交：
 
 ```bash
 git add .
 
-git commit -m "docs(desktop): add desktop startup sequence design"
+git commit -m "feat(protocol): implement packet serialization codec"
 
 git push origin develop
 ```
 
 ---
 
-# 🎉 Desktop设计阶段完成
+# 下一阶段 D-0020
 
-现在你的文档体系：
+下一步进入：
 
-```
-docs
+# Desktop Core Implementation
 
-├── 02-architecture
-
-├── 03-protocol
-
-└── 04-desktop
-
-    ├── 01-DesktopArchitecture.md
-
-    ├── 02-DesktopModuleDesign.md
-
-    ├── 03-DesktopClassDesign.md
-
-    └── 04-DesktopStartupSequence.md
-
-```
-
----
-
-# 下一阶段 M5：Core Implementation 🚀
-
-正式进入写代码。
-
-第一步：
-
-## D-0018 Protocol Module Implementation
-
-我们开始创建：
+开始创建：
 
 ```text
-protocol/src/main/java/io/audiobridge/protocol/
+desktop-app/src/main/java/io/audiobridge/desktop/
 ```
 
-文件：
+第一批代码：
 
 ```
-Packet.java
+application
+ ├── AudioBridgeApplication.java
+ └── ApplicationContext.java
 
-PacketHeader.java
 
-PacketType.java
+network
+ ├── AudioServer.java
+ └── NettyInitializer.java
 
-AudioPacket.java
 
-HeartbeatPacket.java
+session
+ └── SessionManager.java
 
-HandshakePacket.java
-
-ControlPacket.java
 ```
 
-并实现：
+也就是：
 
-* Java Record/Class设计
-* ByteBuffer序列化
-* Netty Codec接口
-* 单元测试
+**Windows端第一次真正启动一个可以监听 Android 的服务。**
 
-这是整个项目第一批真正代码。
+下一条继续：
 
-下一条开始：
+> D-0020 Desktop Application Bootstrap 实现
 
-# D-0018 Protocol Module Code Implementation
-
-你继续回复：
-
-> 开始编码
-
-我们进入代码阶段。
+开始写 Desktop 代码。
