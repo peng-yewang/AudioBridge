@@ -1,31 +1,56 @@
-很好，我们继续推进。
+很好，我们继续。
 
-目前我们已经完成：
+目前项目已经进入核心架构阶段。
 
-| Deliverable | 内容                                  | 状态 |
+当前完成状态：
+
+| Deliverable | 文档                                  | 状态 |
 | ----------- | ----------------------------------- | -- |
 | D-0001      | Project Vision                      | ✅  |
 | D-0002      | Software Requirements Specification | ✅  |
 | D-0003      | System Architecture                 | ✅  |
 | D-0004      | Gradle Multi Module Skeleton        | ✅  |
 | D-0005      | Thread Model                        | ✅  |
+| D-0006      | Network Architecture                | ✅  |
 
-现在进入 **网络架构设计**。
+今天进入：
 
-这一篇非常重要，因为 AudioBridge 的核心就是：
+> **Audio Pipeline（音频数据链路设计）**
 
-> Android 如何稳定地把实时 PCM 音频送到 Desktop，并且在 WiFi 波动时保持播放体验。
+这篇是 AudioBridge 的灵魂。
 
-这里我们要解决 AudioRelay 当前的问题：
+因为网络传输只是手段，真正决定体验的是：
 
-* WiFi 抖动导致卡顿
-* 消息通知导致音频中断
-* 长时间播放不稳定
-* 重连体验差
+```
+Android 音频采集
+        ↓
+PCM 数据处理
+        ↓
+网络封包
+        ↓
+TCP传输
+        ↓
+抖动缓冲
+        ↓
+音频渲染
+        ↓
+WASAPI
+        ↓
+扬声器/DAC
+```
+
+如果这里设计不好：
+
+即使 TCP 不丢包，也会：
+
+* 卡顿
+* 爆音
+* 延迟越来越大
+* 播放速度异常
 
 ---
 
-# 📦 Deliverable D-0006
+# 📦 Deliverable D-0007
 
 ## Milestone
 
@@ -36,13 +61,13 @@ M2 - Architecture Design
 ## 文件
 
 ```text
-docs/02-architecture/04-NetworkArchitecture.md
+docs/02-architecture/05-AudioPipeline.md
 ```
 
 ## Commit Message
 
 ```bash
-docs(architecture): add network architecture design
+docs(architecture): add audio pipeline design
 ```
 
 ---
@@ -50,7 +75,7 @@ docs(architecture): add network architecture design
 # 📄 文档内容（可直接复制）
 
 ````markdown
-# AudioBridge Network Architecture
+# AudioBridge Audio Pipeline Design
 
 > Version: v1.0  
 > Status: Draft  
@@ -59,306 +84,224 @@ docs(architecture): add network architecture design
 
 # 1. Overview
 
-This document defines the network architecture of AudioBridge.
+This document defines the audio processing pipeline of AudioBridge.
 
-The network layer is responsible for:
+The audio pipeline is responsible for:
 
-- Device discovery
-- Connection establishment
-- Audio transmission
-- Control communication
-- Heartbeat
-- Reconnection
+- Capturing audio
+- Processing PCM data
+- Packetizing audio frames
+- Network transmission
+- Buffer management
+- Audio rendering
 
 
-The design target is:
+The main goal:
 
-- Low latency
-- Stable streaming
-- LAN optimized
-- Simple implementation
+Provide stable, low latency and high quality audio playback.
 
 
 ---
 
-# 2. Network Topology
-
-
-AudioBridge adopts a client-server architecture.
-
-
-```
-+-------------+              +--------------+
-|             |              |              |
-| Android     | ------------ | Desktop      |
-| Sender      |    TCP       | Receiver     |
-|             |              |              |
-+-------------+              +--------------+
-
-```
-
-
-Android acts as:
-
-Audio Source
-
-
-Desktop acts as:
-
-Audio Receiver
-
-
----
-
-# 3. Transport Selection
-
-
-## 3.1 TCP
-
-
-Version 1.0 uses TCP as the primary transport protocol.
-
-
-Reasons:
-
-
-### Reliability
-
-TCP provides:
-
-- Packet ordering
-- Retransmission
-- Error detection
-
-
-Audio streaming requires continuous ordered PCM data.
-
-
----
-
-### Simplicity
-
-TCP avoids implementing:
-
-- Packet recovery
-- Sequence management
-- Congestion control
-
-
----
-
-### LAN Performance
-
-In a normal WiFi LAN:
-
-TCP latency is acceptable.
-
-Target:
-
-<50ms
-
-
----
-
-# 3.2 Future UDP Support
-
-
-Future versions may introduce UDP transport.
-
-
-Possible architecture:
-
-
-```
-Audio Data
-
-        UDP
-
-
-Control Data
-
-        TCP
-
-```
-
-
-Advantages:
-
-- Lower latency
-- Better real-time behavior
-
-
-However Version 1.0 prioritizes stability.
-
-
----
-
-# 4. Discovery Architecture
-
-
-Before connection:
-
-Android must discover available desktop receivers.
-
-
-Discovery flow:
+# 2. Audio Pipeline Overview
 
 
 ```mermaid
-sequenceDiagram
+flowchart LR
 
 
-Android->>Broadcast: Discovery Request
+A[Android System Audio]
 
-Desktop->>Broadcast: Discovery Response
 
-Android->>Desktop: TCP Connect
+-->
 
-Desktop->>Android: Session Accept
+B[AudioPlaybackCapture]
 
+
+-->
+
+C[PCM Frame]
+
+
+-->
+
+D[Audio Packet]
+
+
+-->
+
+E[TCP Transport]
+
+
+-->
+
+F[Packet Decoder]
+
+
+-->
+
+G[Jitter Buffer]
+
+
+-->
+
+H[Ring Buffer]
+
+
+-->
+
+I[Audio Renderer]
+
+
+-->
+
+J[WASAPI]
+
+
+-->
+
+K[Speaker/DAC]
+
+```
+
+---
+
+# 3. Audio Format
+
+
+Version 1.0 uses:
+
+
+| Parameter | Value |
+|-|-|
+| Encoding | PCM |
+| Bit Depth | 16 bit |
+| Channels | Stereo |
+| Sample Format | Signed Integer |
+| Byte Order | Little Endian |
+
+
+---
+
+# 4. Sample Rate
+
+
+Supported sample rates:
+
+
+| Mode | Rate |
+|-|-|
+| Standard | 44100 Hz |
+| HiFi | 48000 Hz |
+| Future | 96000 Hz |
+
+
+Default:
+
+
+```
+48000 Hz
+```
+
+
+Reason:
+
+- Android compatibility
+- WASAPI compatibility
+- Music playback standard
+
+
+---
+
+# 5. Audio Frame
+
+
+Audio data is processed by frame.
+
+
+Example:
+
+
+```
+Sample Rate:
+
+48000 Hz
+
+
+Frame Duration:
+
+20 ms
+
+
+Samples:
+
+48000 * 0.02
+
+=
+
+960 samples
+
+
+Stereo:
+
+960 * 2
+
+
+PCM bytes:
+
+960 * 2 * 2
+
+=
+
+3840 bytes
+
+```
+
+
+Therefore:
+
+
+One audio frame:
+
+```
+3840 bytes
 ```
 
 
 ---
 
-# 5. Discovery Protocol
-
-
-Discovery uses UDP broadcast.
-
-
-Default port:
-
-
-```
-28765
-```
-
-
-Request:
-
-
-```
-AB_DISCOVER
-```
-
-
-Response:
-
-
-```
-AB_DEVICE
-
-deviceId
-
-deviceName
-
-ip
-
-port
-
-version
-
-```
-
-
----
-
-# 6. TCP Session Lifecycle
+# 6. Android Capture Pipeline
 
 
 ```mermaid
-stateDiagram-v2
+flowchart TB
 
 
-[*] --> Disconnected
+SystemAudio
 
+-->
 
-Disconnected --> Connecting
+AudioPlaybackCapture
 
+-->
 
-Connecting --> Connected
+AudioRecord
 
+-->
 
-Connected --> Streaming
+PCM Buffer
 
+-->
 
-Streaming --> Reconnecting
+Frame Split
 
+-->
 
-Reconnecting --> Connected
+Encoder
 
+-->
 
-Streaming --> Disconnected
-
-Disconnected --> [*]
-
-```
-
-
----
-
-# 7. Connection States
-
-
-## Disconnected
-
-
-No active connection.
-
-
----
-
-## Connecting
-
-
-TCP handshake in progress.
-
-
----
-
-## Connected
-
-
-Connection established.
-
-Waiting for streaming.
-
-
----
-
-## Streaming
-
-
-Audio packets are transmitted.
-
-
----
-
-## Reconnecting
-
-
-Temporary network failure recovery.
-
-
----
-
-# 8. Packet Architecture
-
-
-All TCP communication uses AudioBridge Packet Format.
-
-
-Structure:
-
-
-```
-
-+----------------+
-| Header         |
-+----------------+
-| Payload        |
-+----------------+
+Network
 
 
 ```
@@ -366,55 +309,72 @@ Structure:
 
 ---
 
-# 9. Packet Header
+# 7. Android Capture Requirements
 
 
-Fixed length header:
+Capture component must:
 
 
-| Field | Size |
-|-|-|
-| Magic | 2 bytes |
-| Version | 1 byte |
-| Type | 1 byte |
-| Sequence | 8 bytes |
-| Timestamp | 8 bytes |
-| Payload Length | 4 bytes |
-
-
-Total:
-
-
-24 bytes
+- Run inside Foreground Service
+- Avoid UI dependency
+- Maintain stable sampling
+- Handle interruption
 
 
 ---
 
-# 10. Packet Types
+# 8. PCM Processing
 
 
-| Type | Description |
-|-|-|
-| 0x01 | Discovery |
-| 0x02 | Handshake |
-| 0x03 | Audio |
-| 0x04 | Heartbeat |
-| 0x05 | Control |
-| 0x06 | Disconnect |
-
-
----
-
-# 11. Audio Packet
-
-
-Audio packet contains:
+Input:
 
 
 ```
-Header
+AudioRecord Buffer
 
-+
+```
+
+
+Processing:
+
+
+```
+Raw PCM
+
+↓
+
+Frame Split
+
+↓
+
+Timestamp
+
+↓
+
+Packet Header
+
+↓
+
+Network
+
+
+```
+
+
+---
+
+# 9. Packet Timing
+
+
+Every audio frame contains:
+
+
+```
+Sequence Number
+
+Timestamp
+
+Duration
 
 PCM Data
 
@@ -425,112 +385,148 @@ Example:
 
 
 ```
-Sequence:
-
-10245
-
+Frame 100
 
 Timestamp:
 
-123456789
+10:00:01.123456
 
 
-Payload:
+Duration:
 
-PCM bytes
+20ms
 
 ```
 
 
 ---
 
-# 12. Sequence Number
+# 10. Desktop Receiving Pipeline
 
 
-Every packet contains sequence number.
+```mermaid
+flowchart LR
 
 
-Purpose:
+TCP
+
+-->
+
+Decoder
+
+-->
+
+Packet Queue
+
+-->
+
+Jitter Buffer
+
+-->
+
+Ring Buffer
+
+-->
+
+Renderer
 
 
-- Detect missing packet
-- Debug network
-- Statistics
+```
+
+
+---
+
+# 11. Jitter Buffer
+
+
+## Purpose
+
+
+Network delay is not constant.
 
 
 Example:
 
 
 ```
-100
-
-101
-
-102
-
-104
+Packet Arrival
 
 
-Missing:
+10ms
 
-103
+30ms
+
+5ms
+
+50ms
+
+
+```
+
+
+Jitter Buffer converts unstable arrival into stable output.
+
+
+---
+
+# 12. Jitter Buffer Strategy
+
+
+Initial buffer:
+
+
+```
+50ms
+
+```
+
+
+Dynamic adjustment:
+
+
+```
+Low latency mode:
+
+20ms
+
+
+Stable mode:
+
+100ms
 
 ```
 
 
 ---
 
-# 13. Timestamp
+# 13. Ring Buffer
 
 
-Timestamp is generated by Android capture side.
+The Ring Buffer connects network and audio rendering.
 
 
-Purpose:
-
-
-- Synchronization
-- Latency measurement
-- Debugging
-
-
-Unit:
-
-
-microsecond
-
-
----
-
-# 14. Heartbeat
-
-
-Heartbeat interval:
+Structure:
 
 
 ```
-5 seconds
-```
++-----------------------+
+
+|                       |
+
+|   PCM Data            |
+
+|                       |
+
++-----------------------+
+
+        ↑
+
+     Write
 
 
-Timeout:
+        ↓
 
-
-```
-15 seconds
-```
-
-
-Flow:
-
-
-```mermaid
-sequenceDiagram
-
-
-Desktop->>Android: Heartbeat
-
-Android->>Desktop: Ack
+      Read
 
 
 ```
@@ -538,136 +534,281 @@ Android->>Desktop: Ack
 
 ---
 
-# 15. Reconnection Strategy
+# 14. Buffer State
 
 
-When connection lost:
+Buffer states:
 
 
-```
-
-Detect Failure
-
-↓
-
-Enter Reconnecting
-
-↓
-
-Retry Connection
-
-↓
-
-Restore Session
-
-↓
-
-Resume Streaming
-
-```
-
-
-Retry policy:
-
-
-| Attempt | Delay |
+| State | Meaning |
 |-|-|
-| 1 | 1s |
-| 2 | 2s |
-| 3 | 5s |
-| 4+ | 10s |
+| Empty | Audio starvation |
+| Normal | Stable |
+| Full | Network too fast |
 
 
 ---
 
-# 16. Flow Control
+# 15. Buffer Underflow
 
 
 Problem:
 
 
-Network speed may be lower than audio production rate.
+```
+Ring Buffer Empty
+
+↓
+
+No PCM Data
+
+↓
+
+Audio Crackle
+
+```
 
 
 Solution:
 
 
-Use buffer feedback.
+Insert silence.
 
 
 ```
-
-Sender
-
-↓
-
-Network
+Empty Buffer
 
 ↓
 
-Receiver Buffer
+Generate Zero PCM
 
+↓
+
+Continue Playback
 
 ```
-
-
-Receiver reports:
-
-- Buffer level
-- Packet loss
-- Delay
 
 
 ---
 
-# 17. Back Pressure
+# 16. Buffer Overflow
 
 
-When receiver buffer is full:
-
-
-Desktop sends:
+Problem:
 
 
 ```
-SLOW_DOWN
+Network faster than playback
+
+↓
+
+Memory growth
+
+↓
+
+Latency increase
 
 ```
 
 
-Android reduces sending speed.
+Solution:
+
+
+Drop oldest frames.
 
 
 ---
 
-# 18. Security Considerations
+# 17. Desktop Audio Renderer
 
 
-Version 1.0:
+Interface:
 
-LAN trusted environment.
+
+```java
+public interface AudioRenderer {
+
+
+    void start();
+
+
+    void write(byte[] pcm);
+
+
+    void stop();
+
+
+}
+
+```
+
+
+Implementation:
+
+
+Version 1:
+
+
+```
+WasapiRenderer
+
+```
 
 
 Future:
 
 
-- TLS
-- Device authentication
-- Encryption
+```
+AsioRenderer
+
+PipeWireRenderer
+
+CoreAudioRenderer
+
+```
 
 
 ---
 
-# 19. Performance Target
+# 18. WASAPI Design
 
 
-| Item | Target |
-|-|-|
-| Discovery | <3s |
-| Connection | <1s |
-| Latency | <50ms |
-| Packet loss recovery | Automatic |
-| Long session | >8h |
+Desktop uses:
+
+
+```
+JNA
+
++
+
+WASAPI
+
+```
+
+
+Architecture:
+
+
+```
+Java
+
+↓
+
+JNA
+
+↓
+
+Native Windows API
+
+↓
+
+Audio Device
+
+
+```
+
+
+---
+
+# 19. Latency Calculation
+
+
+Total latency:
+
+
+```
+Capture Buffer
+
++
+
+Network Delay
+
++
+
+Jitter Buffer
+
++
+
+Render Buffer
+
+```
+
+
+Target:
+
+
+```
+<50ms
+
+```
+
+
+Example:
+
+
+```
+Capture:
+
+10ms
+
+
+Network:
+
+10ms
+
+
+Jitter:
+
+20ms
+
+
+Render:
+
+10ms
+
+
+Total:
+
+50ms
+
+```
+
+
+---
+
+# 20. Performance Rules
+
+
+Audio thread:
+
+
+Allowed:
+
+- Buffer read
+- PCM copy
+
+
+Forbidden:
+
+- Logging
+- Allocation
+- Network operation
+- UI update
+
+
+---
+
+# 21. Future Optimization
+
+
+Possible improvements:
+
+
+- Opus codec
+- FLAC transport
+- Adaptive bitrate
+- UDP transport
+- Hardware timestamp
 
 
 ---
@@ -675,9 +816,9 @@ Future:
 # End
 
 
-This document defines the network architecture of AudioBridge.
+This document defines the AudioBridge audio pipeline.
 
-All network implementation must follow this specification.
+All audio related implementations must follow this design.
 ````
 
 ---
@@ -687,72 +828,96 @@ All network implementation must follow this specification.
 创建：
 
 ```text
-docs/02-architecture/04-NetworkArchitecture.md
+docs/02-architecture/05-AudioPipeline.md
 ```
 
 检查：
 
-* [ ] Mermaid 渲染正常
-* [ ] Packet 结构明确
-* [ ] 状态机明确
-* [ ] TCP 方案确认
+* [ ] 音频链路明确
+* [ ] PCM 参数明确
+* [ ] Buffer 策略明确
+* [ ] WASAPI 位置明确
+* [ ] 延迟模型明确
 
 提交：
 
 ```bash
 git add .
 
-git commit -m "docs(architecture): add network architecture design"
+git commit -m "docs(architecture): add audio pipeline design"
 
 git push origin develop
 ```
 
 ---
 
-# 下一阶段 D-0007
+# 下一阶段 D-0008
 
 下一篇：
 
 ```text
-docs/02-architecture/05-AudioPipeline.md
+docs/02-architecture/06-StateMachine.md
 ```
 
-这是整个项目最核心的一篇。
+设计：
 
-我们会详细设计：
+## 系统状态机
 
-* Android AudioPlaybackCapture
-* PCM 格式
-* Sample Rate
-* Channel Layout
-* Frame
-* Packet
-* Ring Buffer
-* Jitter Buffer
-* WASAPI Buffer
-* Latency 计算
+包括：
 
-最终会回答一个核心问题：
-
-> 为什么 AudioBridge 可以比 AudioRelay 更稳定？
-
-因为稳定性最终不是靠 WiFi，而是靠：
+Android：
 
 ```
-Capture Buffer
-
-↓
-
-Network Buffer
-
-↓
-
-Jitter Buffer
-
-↓
-
-Render Buffer
-
+Idle
+ ↓
+Discovering
+ ↓
+Connecting
+ ↓
+Streaming
+ ↓
+Paused
+ ↓
+Error
 ```
 
-下一篇完成后，我们的音频链路就真正成型。你继续提交，我继续 D-0007。
+Desktop：
+
+```
+Offline
+ ↓
+Listening
+ ↓
+Connected
+ ↓
+Playing
+ ↓
+Recovering
+```
+
+以及：
+
+* Session 状态
+* Connection 状态
+* Audio 状态
+* Error 状态
+
+这一篇完成后，我们会开始设计 **Protocol RFC**，也就是：
+
+真正定义：
+
+```java
+AudioPacket
+
+HeartbeatPacket
+
+ControlPacket
+
+DiscoveryPacket
+```
+
+的数据结构。
+
+到这里，AudioBridge 的骨架基本就完整了。
+
+继续推进。
