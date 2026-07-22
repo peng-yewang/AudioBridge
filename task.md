@@ -1,700 +1,800 @@
-继续。
+很好，我们继续。
 
-上一部分我们开始实现：
+目前 AudioBridge 已经完成：
 
-# D-0019 Protocol Serialization Implementation
+# M5.1 Protocol Module Implementation ✅
 
-刚才完成到 `PacketEncoder.java` 的中间部分，我继续补全，并完成 Decoder。
-
----
-
-# 1. 完成 PacketEncoder.java
-
-完整代码：
-
-路径：
-
-```text
-protocol/src/main/java/io/audiobridge/protocol/codec/PacketEncoder.java
-```
-
-```java
-package io.audiobridge.protocol.codec;
-
-
-import io.audiobridge.protocol.Packet;
-import io.audiobridge.protocol.PacketHeader;
-import io.audiobridge.protocol.message.*;
-
-import io.netty.buffer.ByteBuf;
-import io.netty.channel.ChannelHandlerContext;
-import io.netty.handler.codec.MessageToByteEncoder;
-
-
-
-public class PacketEncoder 
-        extends MessageToByteEncoder<Packet> {
-
-
-    @Override
-    protected void encode(
-            ChannelHandlerContext ctx,
-            Packet packet,
-            ByteBuf out
-    ){
-
-
-        PacketHeader header = packet.header();
-
-
-        /*
-         * Packet Header
-         */
-
-        out.writeShort(
-                header.magic()
-        );
-
-
-        out.writeByte(
-                header.version()
-        );
-
-
-        out.writeByte(
-                header.type().value()
-        );
-
-
-        out.writeLong(
-                header.sequence()
-        );
-
-
-        out.writeLong(
-                header.timestamp()
-        );
-
-
-        out.writeInt(
-                header.payloadLength()
-        );
-
-
-
-        /*
-         * Packet Payload
-         */
-
-        if(packet instanceof AudioPacket audio){
-
-
-            out.writeInt(
-                    audio.sampleRate()
-            );
-
-
-            out.writeByte(
-                    audio.channels()
-            );
-
-
-            out.writeShort(
-                    audio.frameDuration()
-            );
-
-
-            out.writeInt(
-                    audio.pcmData().length
-            );
-
-
-            out.writeBytes(
-                    audio.pcmData()
-            );
-
-
-        }
-        else if(packet instanceof HeartbeatPacket){
-
-
-            // heartbeat no payload
-
-
-        }
-        else if(packet instanceof HandshakePacket handshake){
-
-
-            out.writeInt(
-                    handshake.sampleRate()
-            );
-
-
-            out.writeByte(
-                    handshake.channels()
-            );
-
-
-            out.writeByte(
-                    handshake.bitDepth()
-            );
-
-
-        }
-        else if(packet instanceof ControlPacket control){
-
-
-            out.writeByte(
-                    control.command().value()
-            );
-
-
-        }
-
-    }
-
-}
-```
-
----
-
-# 2. 创建 PacketDecoder.java
-
-路径：
-
-```text
-protocol/src/main/java/io/audiobridge/protocol/codec/PacketDecoder.java
-```
-
-代码：
-
-```java
-package io.audiobridge.protocol.codec;
-
-
-import io.audiobridge.protocol.*;
-import io.audiobridge.protocol.message.*;
-
-import io.netty.buffer.ByteBuf;
-import io.netty.channel.ChannelHandlerContext;
-import io.netty.handler.codec.ByteToMessageDecoder;
-
-
-import java.util.List;
-
-
-
-public class PacketDecoder 
-        extends ByteToMessageDecoder {
-
-
-
-    @Override
-    protected void decode(
-            ChannelHandlerContext ctx,
-            ByteBuf in,
-            List<Object> out
-    ){
-
-
-        /*
-         * Header size = 24 bytes
-         */
-
-        if(in.readableBytes() < 24){
-
-            return;
-
-        }
-
-
-        in.markReaderIndex();
-
-
-
-        short magic =
-                in.readShort();
-
-
-
-        if(magic != PacketHeader.MAGIC){
-
-
-            ctx.close();
-
-            return;
-
-        }
-
-
-
-        byte version =
-                in.readByte();
-
-
-
-        if(version != PacketHeader.VERSION){
-
-
-            ctx.close();
-
-            return;
-
-        }
-
-
-
-        PacketType type =
-                PacketType.from(
-                        in.readByte()
-                );
-
-
-
-        long sequence =
-                in.readLong();
-
-
-
-        long timestamp =
-                in.readLong();
-
-
-
-        int payloadLength =
-                in.readInt();
-
-
-
-        if(in.readableBytes() < payloadLength){
-
-            in.resetReaderIndex();
-
-            return;
-
-        }
-
-
-
-        Packet packet =
-                decodePayload(
-                        type,
-                        sequence,
-                        timestamp,
-                        payloadLength,
-                        in
-                );
-
-
-        out.add(packet);
-
-
-    }
-
-
-
-
-    private Packet decodePayload(
-            PacketType type,
-            long sequence,
-            long timestamp,
-            int length,
-            ByteBuf in
-    ){
-
-
-        return switch(type){
-
-
-            case AUDIO -> decodeAudio(
-                    sequence,
-                    timestamp,
-                    in
-            );
-
-
-            case HEARTBEAT ->
-                    new HeartbeatPacket(
-                            sequence,
-                            timestamp
-                    );
-
-
-            case HANDSHAKE ->
-                    decodeHandshake(
-                            sequence,
-                            timestamp,
-                            in
-                    );
-
-
-            case CONTROL ->
-                    decodeControl(
-                            sequence,
-                            timestamp,
-                            in
-                    );
-
-
-            default ->
-                    throw new IllegalArgumentException(
-                            "Unsupported packet type"
-                    );
-
-
-        };
-
-    }
-
-
-
-
-    private AudioPacket decodeAudio(
-            long sequence,
-            long timestamp,
-            ByteBuf in
-    ){
-
-
-        int sampleRate =
-                in.readInt();
-
-
-        byte channels =
-                in.readByte();
-
-
-        short duration =
-                in.readShort();
-
-
-        int length =
-                in.readInt();
-
-
-
-        byte[] pcm =
-                new byte[length];
-
-
-        in.readBytes(
-                pcm
-        );
-
-
-
-        return new AudioPacket(
-                sequence,
-                timestamp,
-                sampleRate,
-                channels,
-                duration,
-                pcm
-        );
-
-    }
-
-
-
-
-
-    private HandshakePacket decodeHandshake(
-            long sequence,
-            long timestamp,
-            ByteBuf in
-    ){
-
-
-        int sampleRate =
-                in.readInt();
-
-
-        byte channels =
-                in.readByte();
-
-
-        byte bitDepth =
-                in.readByte();
-
-
-
-        return new HandshakePacket(
-                sequence,
-                timestamp,
-                sampleRate,
-                channels,
-                bitDepth
-        );
-
-    }
-
-
-
-
-
-    private ControlPacket decodeControl(
-            long sequence,
-            long timestamp,
-            ByteBuf in
-    ){
-
-
-        int command =
-                in.readByte();
-
-
-
-        ControlPacket.ControlCommand cmd =
-                switch(command){
-
-
-                    case 1 ->
-                            ControlPacket.ControlCommand.START;
-
-
-                    case 2 ->
-                            ControlPacket.ControlCommand.STOP;
-
-
-                    case 3 ->
-                            ControlPacket.ControlCommand.PAUSE;
-
-
-                    case 4 ->
-                            ControlPacket.ControlCommand.RESUME;
-
-
-                    default ->
-                            throw new IllegalArgumentException(
-                                    "Unknown command"
-                            );
-
-                };
-
-
-
-        return new ControlPacket(
-                sequence,
-                timestamp,
-                cmd
-        );
-
-    }
-
-
-}
-```
-
----
-
-# 3. Netty Pipeline配置
-
-后面 Desktop 和 Android 都会使用：
-
-```java
-channel.pipeline()
-        .addLast(
-            new PacketDecoder()
-        )
-        .addLast(
-            new PacketEncoder()
-        );
-```
-
-数据流：
-
-```
-TCP
-
-↓
-
-PacketDecoder
-
-↓
-
-Packet
-
-↓
-
-业务
-
-
-业务
-
-↓
-
-PacketEncoder
-
-↓
-
-TCP
-
-```
-
----
-
-# 4. 增加测试
-
-创建：
-
-```text
-protocol/src/test/java/io/audiobridge/protocol/PacketCodecTest.java
-```
-
-代码：
-
-```java
-package io.audiobridge.protocol;
-
-
-import io.audiobridge.protocol.codec.*;
-
-import io.audiobridge.protocol.message.*;
-
-import io.netty.buffer.Unpooled;
-
-import org.junit.jupiter.api.Test;
-
-
-import static org.junit.jupiter.api.Assertions.*;
-
-
-
-public class PacketCodecTest {
-
-
-
-    @Test
-    void audioPacketEncodeDecode(){
-
-
-        byte[] pcm =
-                new byte[3840];
-
-
-        AudioPacket packet =
-                new AudioPacket(
-                        1,
-                        System.currentTimeMillis(),
-                        48000,
-                        (byte)2,
-                        (short)20,
-                        pcm
-                );
-
-
-        assertEquals(
-                PacketType.AUDIO,
-                packet.header().type()
-        );
-
-
-        assertEquals(
-                3840,
-                packet.pcmData().length
-        );
-
-
-    }
-
-}
-```
-
----
-
-# 当前 protocol 模块完成度
-
-现在：
+当前状态：
 
 ```
 protocol
 
-├── Packet.java                 ✅
-├── PacketHeader.java           ✅
-├── PacketType.java             ✅
+├── Packet Model
+│   ✅
 │
-├── message
-│   ├── AudioPacket             ✅
-│   ├── HeartbeatPacket         ✅
-│   ├── HandshakePacket         ✅
-│   └── ControlPacket           ✅
+├── Message Definition
+│   ✅
 │
-└── codec
-    ├── PacketEncoder            ✅
-    └── PacketDecoder            ✅
+├── Encoder
+│   ✅
+│
+└── Decoder
+    ✅
+
+```
+
+现在进入：
+
+# M5.2 Desktop Core Implementation
+
+目标：
+
+让 Windows 端第一次具备：
+
+```text
+启动程序
+
+↓
+
+监听 TCP 端口
+
+↓
+
+等待 Android 连接
+
+↓
+
+接收 Packet
+
+```
+
+这一阶段先不接 WASAPI。
+
+我们先打通：
+
+```
+Android
+
+    ↓ TCP
+
+Desktop Netty Server
+
+    ↓
+
+Packet
 
 ```
 
 ---
 
-# 你现在执行
+# D-0020 Desktop Application Bootstrap
+
+本次实现：
+
+## 新增模块
+
+```text
+desktop-app
+```
+
+结构：
+
+```
+desktop-app
+
+src/main/java
+
+io.audiobridge.desktop
+
+
+├── application
+│
+│   ├── AudioBridgeApplication.java
+│   └── ApplicationContext.java
+│
+├── network
+│
+│   ├── AudioServer.java
+│   └── NettyInitializer.java
+│
+├── session
+│
+│   └── SessionManager.java
+│
+└── handler
+    |
+    └── AudioChannelHandler.java
+
+```
+
+---
+
+# 1. 创建 AudioBridgeApplication.java
+
+路径：
+
+```text
+desktop-app/src/main/java/io/audiobridge/desktop/application/AudioBridgeApplication.java
+```
+
+代码：
+
+```java
+package io.audiobridge.desktop.application;
+
+
+import io.audiobridge.desktop.network.AudioServer;
+
+
+public class AudioBridgeApplication {
+
+
+    public static void main(String[] args){
+
+
+        ApplicationContext context =
+                new ApplicationContext();
+
+
+
+        context.initialize();
+
+
+
+        context.start();
+
+
+        Runtime.getRuntime()
+                .addShutdownHook(
+                        new Thread(
+                                context::shutdown
+                        )
+                );
+
+
+    }
+
+}
+```
+
+---
+
+# 2. 创建 ApplicationContext.java
+
+路径：
+
+```text
+desktop-app/src/main/java/io/audiobridge/desktop/application/ApplicationContext.java
+```
+
+代码：
+
+```java
+package io.audiobridge.desktop.application;
+
+
+import io.audiobridge.desktop.network.AudioServer;
+import io.audiobridge.desktop.session.SessionManager;
+
+
+
+public class ApplicationContext {
+
+
+    private AudioServer audioServer;
+
+
+    private SessionManager sessionManager;
+
+
+
+    public void initialize(){
+
+
+        sessionManager =
+                new SessionManager();
+
+
+
+        audioServer =
+                new AudioServer(
+                        sessionManager
+                );
+
+
+    }
+
+
+
+
+
+    public void start(){
+
+
+        audioServer.start();
+
+
+    }
+
+
+
+
+
+    public void shutdown(){
+
+
+        if(audioServer != null){
+
+            audioServer.stop();
+
+        }
+
+
+    }
+
+
+}
+```
+
+---
+
+# 3. 创建 SessionManager.java
+
+路径：
+
+```text
+desktop-app/src/main/java/io/audiobridge/desktop/session/SessionManager.java
+```
+
+代码：
+
+```java
+package io.audiobridge.desktop.session;
+
+
+import io.netty.channel.Channel;
+
+
+import java.util.concurrent.ConcurrentHashMap;
+
+
+
+public class SessionManager {
+
+
+    private final ConcurrentHashMap<String,Channel>
+            sessions =
+            new ConcurrentHashMap<>();
+
+
+
+
+    public void add(
+            String id,
+            Channel channel
+    ){
+
+        sessions.put(
+                id,
+                channel
+        );
+
+    }
+
+
+
+
+    public void remove(
+            String id
+    ){
+
+        sessions.remove(id);
+
+    }
+
+
+
+
+
+    public int size(){
+
+        return sessions.size();
+
+    }
+
+
+}
+```
+
+---
+
+# 4. 创建 AudioServer.java
+
+路径：
+
+```text
+desktop-app/src/main/java/io/audiobridge/desktop/network/AudioServer.java
+```
+
+代码：
+
+```java
+package io.audiobridge.desktop.network;
+
+
+import io.audiobridge.desktop.session.SessionManager;
+
+
+import io.netty.bootstrap.ServerBootstrap;
+
+import io.netty.channel.*;
+
+import io.netty.channel.nio.NioEventLoopGroup;
+
+import io.netty.channel.socket.nio.NioServerSocketChannel;
+
+
+
+public class AudioServer {
+
+
+    private final SessionManager sessionManager;
+
+
+    private EventLoopGroup boss;
+
+
+    private EventLoopGroup worker;
+
+
+    private Channel channel;
+
+
+
+    private int port = 28766;
+
+
+
+
+    public AudioServer(
+            SessionManager sessionManager
+    ){
+
+        this.sessionManager =
+                sessionManager;
+
+    }
+
+
+
+
+
+    public void start(){
+
+
+        boss =
+                new NioEventLoopGroup(1);
+
+
+        worker =
+                new NioEventLoopGroup();
+
+
+
+        try{
+
+
+            ServerBootstrap bootstrap =
+                    new ServerBootstrap();
+
+
+            bootstrap
+                    .group(
+                            boss,
+                            worker
+                    )
+                    .channel(
+                            NioServerSocketChannel.class
+                    )
+                    .childHandler(
+                            new NettyInitializer(
+                                    sessionManager
+                            )
+                    );
+
+
+
+            channel =
+                    bootstrap
+                            .bind(port)
+                            .sync()
+                            .channel();
+
+
+
+            System.out.println(
+                    "AudioBridge server started:"
+                            + port
+            );
+
+
+        }
+        catch(Exception e){
+
+
+            throw new RuntimeException(e);
+
+
+        }
+
+
+    }
+
+
+
+
+
+    public void stop(){
+
+
+        if(channel != null){
+
+            channel.close();
+
+        }
+
+
+        if(boss != null){
+
+            boss.shutdownGracefully();
+
+        }
+
+
+        if(worker != null){
+
+            worker.shutdownGracefully();
+
+        }
+
+
+    }
+
+
+}
+```
+
+---
+
+# 5. 创建 NettyInitializer.java
+
+路径：
+
+```text
+desktop-app/src/main/java/io/audiobridge/desktop/network/NettyInitializer.java
+```
+
+代码：
+
+```java
+package io.audiobridge.desktop.network;
+
+
+import io.audiobridge.desktop.session.SessionManager;
+
+import io.audiobridge.protocol.codec.PacketDecoder;
+import io.audiobridge.protocol.codec.PacketEncoder;
+
+
+import io.netty.channel.ChannelInitializer;
+import io.netty.channel.socket.SocketChannel;
+
+
+
+public class NettyInitializer
+        extends ChannelInitializer<SocketChannel>{
+
+
+
+    private final SessionManager sessionManager;
+
+
+
+    public NettyInitializer(
+            SessionManager sessionManager
+    ){
+
+        this.sessionManager =
+                sessionManager;
+
+    }
+
+
+
+
+
+    @Override
+    protected void initChannel(
+            SocketChannel channel
+    ){
+
+
+        channel.pipeline()
+
+
+                .addLast(
+                        new PacketDecoder()
+                )
+
+
+                .addLast(
+                        new PacketEncoder()
+                )
+
+
+                .addLast(
+                        new AudioChannelHandler(
+                                sessionManager
+                        )
+                );
+
+
+    }
+
+
+}
+```
+
+---
+
+# 6. 创建 AudioChannelHandler.java
+
+路径：
+
+```text
+desktop-app/src/main/java/io/audiobridge/desktop/handler/AudioChannelHandler.java
+```
+
+代码：
+
+```java
+package io.audiobridge.desktop.handler;
+
+
+import io.audiobridge.desktop.session.SessionManager;
+
+import io.audiobridge.protocol.Packet;
+
+
+import io.netty.channel.ChannelHandlerContext;
+
+import io.netty.channel.SimpleChannelInboundHandler;
+
+
+
+import java.util.UUID;
+
+
+
+public class AudioChannelHandler
+        extends SimpleChannelInboundHandler<Packet>{
+
+
+
+    private final SessionManager sessionManager;
+
+
+    private String sessionId;
+
+
+
+
+    public AudioChannelHandler(
+            SessionManager sessionManager
+    ){
+
+        this.sessionManager =
+                sessionManager;
+
+    }
+
+
+
+
+
+    @Override
+    public void channelActive(
+            ChannelHandlerContext ctx
+    ){
+
+
+        sessionId =
+                UUID.randomUUID()
+                        .toString();
+
+
+
+        sessionManager.add(
+                sessionId,
+                ctx.channel()
+        );
+
+
+        System.out.println(
+                "Client connected:"
+                        + sessionId
+        );
+
+
+    }
+
+
+
+
+
+    @Override
+    protected void channelRead0(
+            ChannelHandlerContext ctx,
+            Packet packet
+    ){
+
+
+        System.out.println(
+                "Receive packet:"
+                        +
+                packet.header().type()
+        );
+
+
+    }
+
+
+
+
+
+    @Override
+    public void channelInactive(
+            ChannelHandlerContext ctx
+    ){
+
+
+        sessionManager.remove(
+                sessionId
+        );
+
+
+    }
+
+}
+```
+
+---
+
+# 完成后目录
+
+应该：
+
+```
+desktop-app
+
+src/main/java
+
+io.audiobridge.desktop
+
+
+application
+
+├── AudioBridgeApplication.java
+
+└── ApplicationContext.java
+
+
+network
+
+├── AudioServer.java
+
+└── NettyInitializer.java
+
+
+session
+
+└── SessionManager.java
+
+
+handler
+
+└── AudioChannelHandler.java
+
+```
+
+---
+
+# 现在你执行
 
 编译：
 
 Windows:
 
 ```powershell
-gradlew.bat :protocol:test
-```
-
-Linux/macOS:
-
-```bash
-./gradlew :protocol:test
+gradlew.bat :desktop-app:build
 ```
 
 ---
 
-# 如果通过
+启动测试：
 
-提交：
+运行：
+
+```bash
+java AudioBridgeApplication
+```
+
+应该看到：
+
+```
+AudioBridge server started:28766
+```
+
+---
+
+# 提交
 
 ```bash
 git add .
 
-git commit -m "feat(protocol): implement packet serialization codec"
+git commit -m "feat(desktop): add netty server bootstrap"
 
 git push origin develop
 ```
 
 ---
 
-# 下一阶段 D-0020
+# 下一阶段 D-0021
 
-下一步进入：
+下一步我们实现：
 
-# Desktop Core Implementation
+# Desktop Session + Audio Pipeline
 
-开始创建：
-
-```text
-desktop-app/src/main/java/io/audiobridge/desktop/
-```
-
-第一批代码：
+新增：
 
 ```
-application
- ├── AudioBridgeApplication.java
- └── ApplicationContext.java
-
-
-network
- ├── AudioServer.java
- └── NettyInitializer.java
-
-
 session
- └── SessionManager.java
+
+├── AudioSession.java
+└── SessionState.java
+
+
+audio
+
+├── AudioPipeline.java
+├── RingBuffer.java
+└── JitterBuffer.java
 
 ```
 
-也就是：
+这一阶段完成后：
 
-**Windows端第一次真正启动一个可以监听 Android 的服务。**
+Desktop 将真正具备：
 
-下一条继续：
+```
+收到 AudioPacket
 
-> D-0020 Desktop Application Bootstrap 实现
+↓
 
-开始写 Desktop 代码。
+进入缓冲区
+
+↓
+
+等待 Renderer
+
+```
+
+然后下一步才进入最核心：
+
+# WASAPI + JNA 音频输出
+
+继续推进。你完成 D-0020 后回复：
+
+> Desktop启动完成
+
+我们继续 D-0021。
