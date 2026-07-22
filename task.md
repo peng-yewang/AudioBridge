@@ -1,437 +1,155 @@
-很好，我们继续。
+很好，我们进入真正的开发阶段。
 
-目前 AudioBridge 已经进入 **Protocol Design 的最后细化阶段**。
+到目前为止，我们完成的是：
 
-当前完成：
+# M1-M3 设计阶段 ✅
 
-| Deliverable | 内容                      | 状态 |
-| ----------- | ----------------------- | -- |
-| D-0010      | Protocol Specification  | ✅  |
-| D-0011      | Packet Structure Design | ✅  |
-| D-0012      | Serialization Design    | ✅  |
+```
+产品定义
+    ↓
+需求分析
+    ↓
+系统架构
+    ↓
+协议设计
+```
 
-现在我们要完成：
+现在进入：
 
-# D-0013 Protocol Message Definition
+# M4 - Implementation Design（实现设计阶段）
 
-这一篇相当于：
-
-> AudioBridge Protocol v1.0 的 RFC 消息定义
-
-完成之后，`protocol` 模块就可以开始编码。
+这一阶段开始指导真正代码落地。
 
 ---
 
-## 为什么需要这一篇？
+# 当前目标
 
-前面我们定义了：
+先实现：
 
-"有 Audio Packet"
+## Desktop Receiver（Windows端）
 
-但是代码需要知道：
+原因：
 
-Audio Packet 到底长什么样？
+AudioBridge 的核心难点在 PC：
 
-例如：
+* Netty 接收
+* PCM 缓冲
+* WASAPI播放
+* JavaFX管理
+* 状态控制
 
-```java
-AudioPacket {
-
-    sequence
-
-    timestamp
-
-    sampleRate
-
-    channels
-
-    pcmData
-
-}
-```
-
-这些必须固定。
-
-否则：
-
-Android 写一种格式：
+Android 端相对简单：
 
 ```text
-sampleRate
-channels
-pcm
+AudioRecord
+    |
+PCM
+    |
+Netty Client
+    |
+发送
 ```
 
-Desktop 按：
-
-```text
-pcm
-sampleRate
-channels
-```
-
-读取。
-
-结果就是：
-
-声音乱码。
+所以先把 Windows 播放链路打通。
 
 ---
 
-# 📦 Deliverable D-0013
+# M4 开发路线
 
-## Milestone
+整体计划：
 
-```text
-M3 - Protocol Design
 ```
-
-## 文件
-
-创建：
-
-```text
-docs/03-protocol/04-ProtocolMessageDefinition.md
+M4.1 Desktop Architecture
+        ↓
+M4.2 Desktop Module Design
+        ↓
+M4.3 Netty Server Implementation
+        ↓
+M4.4 Protocol Module Implementation
+        ↓
+M4.5 Audio Buffer Implementation
+        ↓
+M4.6 WASAPI Integration
+        ↓
+M4.7 JavaFX UI
 ```
 
 ---
 
-## Commit Message
+今天开始：
+
+# 📦 Deliverable D-0014
+
+# Desktop Architecture Design
+
+---
+
+## 创建文件
+
+路径：
+
+```
+docs/04-desktop/01-DesktopArchitecture.md
+```
+
+---
+
+## Commit
 
 ```bash
-docs(protocol): add protocol message definition
+git add .
+
+git commit -m "docs(desktop): add desktop architecture design"
+
+git push origin develop
 ```
 
 ---
 
-# 📄 文档内容（可直接复制）
+# 📄 文档内容
+
+直接复制：
 
 ````markdown
-# AudioBridge Protocol Message Definition
+# AudioBridge Desktop Architecture Design
 
 > Version: v1.0  
-> Status: Draft  
-> Last Updated: 2026-07-22
+> Platform: Windows  
+> Runtime: Java 21
 
 
 # 1. Overview
 
 
-This document defines all message structures used by AudioBridge Protocol v1.0.
+Desktop application is responsible for:
 
 
-Messages include:
+- Accepting Android connection
+- Receiving audio packets
+- Managing audio buffer
+- Rendering PCM audio
+- Providing user interface
 
 
-- Discovery Message
-- Handshake Message
-- Audio Message
-- Heartbeat Message
-- Control Message
-- Disconnect Message
-
-
----
-
-# 2. Message Format
-
-
-Every message consists of:
+Architecture:
 
 
 ```
-Packet Header
 
-+
+Android
 
-Message Payload
+    |
 
-```
+    |
 
+ TCP
 
-Header definition:
+    |
 
-See:
+    v
 
-```
-02-PacketStructure.md
-```
 
-
----
-
-# 3. Discovery Message
-
-
-## Purpose
-
-
-Discover available AudioBridge receivers.
-
-
-Transport:
-
-
-```
-UDP Broadcast
-```
-
-
----
-
-# 3.1 Discovery Request
-
-
-Packet Type:
-
-
-```
-0x01
-```
-
-
-Payload:
-
-
-```
-+----------------+
-| clientVersion |
-+----------------+
-| deviceName    |
-+----------------+
-
-```
-
-
-Field definition:
-
-
-|Field|Type|Size|
-|-|-|-|
-|clientVersion|string|variable|
-|deviceName|string|variable|
-
-
----
-
-# 3.2 Discovery Response
-
-
-Payload:
-
-
-```
-+----------------+
-| deviceId       |
-+----------------+
-| deviceName     |
-+----------------+
-| ip             |
-+----------------+
-| port           |
-+----------------+
-| version        |
-+----------------+
-
-```
-
-
----
-
-# 4. Handshake Message
-
-
-## Purpose
-
-
-Establish audio session parameters.
-
-
-Packet Type:
-
-
-```
-0x02
-```
-
-
----
-
-# 4.1 Handshake Request
-
-
-Payload:
-
-
-```
-+----------------+
-| version        |
-+----------------+
-| sampleRate     |
-+----------------+
-| channels       |
-+----------------+
-| bitDepth       |
-+----------------+
-| capability     |
-+----------------+
-
-```
-
-
-Java model:
-
-
-```java
-public class HandshakeRequest {
-
-
-    int version;
-
-
-    int sampleRate;
-
-
-    byte channels;
-
-
-    byte bitDepth;
-
-
-    int capability;
-
-
-}
-
-```
-
-
----
-
-# 4.2 Handshake Response
-
-
-Payload:
-
-
-```
-accepted
-
-serverVersion
-
-capabilities
-
-```
-
-
-Model:
-
-
-```java
-public class HandshakeResponse {
-
-
-    boolean accepted;
-
-
-    int version;
-
-
-    int capabilities;
-
-
-}
-
-```
-
-
----
-
-# 5. Audio Message
-
-
-## Purpose
-
-
-Transmit PCM audio.
-
-
-Packet Type:
-
-
-```
-0x03
-```
-
-
-This is the most frequent message.
-
-
----
-
-# 5.1 Audio Payload
-
-
-Structure:
-
-
-```
-+----------------+
-| sampleRate     |
-+----------------+
-| channels       |
-+----------------+
-| frameDuration  |
-+----------------+
-| pcmLength      |
-+----------------+
-| pcmData        |
-+----------------+
-
-```
-
-
----
-
-# 5.2 Field Definition
-
-
-|Field|Type|Size|
-|-|-|-|
-|sampleRate|int|4|
-|channels|byte|1|
-|frameDuration|short|2|
-|pcmLength|int|4|
-|pcmData|byte[]|variable|
-
-
----
-
-# 5.3 Example
-
-
-Default:
-
-
-```
-sampleRate:
-
-48000
-
-
-channels:
-
-2
-
-
-duration:
-
-20ms
-
-
-pcmLength:
-
-3840
+Desktop Receiver
 
 
 ```
@@ -439,100 +157,101 @@ pcmLength:
 
 ---
 
-# 6. Heartbeat Message
+# 2. Technology Stack
 
 
-Packet Type:
-
-
-```
-0x04
-```
-
-
-Purpose:
-
-
-Maintain connection.
-
-
----
-
-Payload:
-
-
-```
-timestamp
-
-```
-
-
-Model:
-
-
-```java
-public class HeartbeatMessage {
-
-
-    long timestamp;
-
-
-}
-
-```
-
-
----
-
-# 7. Control Message
-
-
-Packet Type:
-
-
-```
-0x05
-```
-
-
-Purpose:
-
-
-Remote control session.
-
-
----
-
-Commands:
-
-
-|Value|Command|
+|Component|Technology|
 |-|-|
-|1|START|
-|2|STOP|
-|3|PAUSE|
-|4|RESUME|
+|Language|Java 21|
+|UI|JavaFX|
+|Network|Netty|
+|Audio API|WASAPI|
+|Native Bridge|JNA|
+|Build|Gradle|
+|Logging|SLF4J + Logback|
 
 
 ---
 
-Payload:
+# 3. Desktop Module Architecture
 
 
 ```
-command
+desktop-app
+
+
+├── application
+
+├── ui
+
+├── network
+
+├── session
+
+├── audio
+
+├── native
+
+├── config
+
+└── common
+
 
 ```
 
 
-Model:
+---
+
+# 4. Package Structure
+
+
+```
+io.audiobridge.desktop
+
+
+├── application
+
+│
+├── ui
+
+│
+├── network
+
+│
+├── session
+
+│
+├── audio
+
+│
+├── native
+
+│
+└── config
+
+
+```
+
+
+---
+
+# 5. Application Layer
+
+
+Responsibility:
+
+
+- Application startup
+- Dependency initialization
+- Lifecycle management
+
+
+Main class:
 
 
 ```java
-public class ControlMessage {
-
-
-    byte command;
+public class AudioBridgeApplication
+        extends Application {
 
 
 }
@@ -542,173 +261,376 @@ public class ControlMessage {
 
 ---
 
-# 8. Disconnect Message
+# 6. UI Layer
 
 
-Packet Type:
+Technology:
+
+
+JavaFX
+
+
+Responsibilities:
+
+
+- Connection status
+- Audio device selection
+- Volume control
+- Settings
+
+
+Components:
 
 
 ```
-0x06
-```
+MainWindow
 
+Controller
 
-Payload:
-
-
-```
-reason
-
-```
-
-
-Reasons:
-
-
-|Value|Meaning|
-|-|-|
-|1|User close|
-|2|Network error|
-|3|Protocol error|
-
-
----
-
-# 9. Capability Flags
-
-
-Handshake capability field:
-
-
-Bit:
-
-
-|Bit|Feature|
-|-|-|
-|0|PCM|
-|1|Opus|
-|2|FLAC|
-|3|Multi Device|
-
-
-Version 1.0:
-
-
-Supported:
-
-```
-PCM only
+ViewModel
 
 ```
 
 
 ---
 
-# 10. Message Version Compatibility
+# 7. Network Layer
 
 
-Receiver behavior:
+Based on Netty.
 
 
-Unknown field:
+Responsibilities:
 
 
-```
-Ignore
-
-```
-
-
-Unknown message:
+- TCP Server
+- Packet decode
+- Session management
 
 
-```
-Reject
-
-```
-
-
-Older version:
+Architecture:
 
 
 ```
-Use common fields
+
+Netty Server
+
+      |
+
+Channel Pipeline
+
+      |
+
+Packet Decoder
+
+      |
+
+Session Manager
+
 
 ```
 
 
 ---
 
-# 11. Message Validation
+# 8. Session Layer
 
 
-Before processing:
+Responsible for:
 
 
-Check:
+- Connection lifecycle
+- Authentication
+- State management
 
 
-- Header valid
-- Type valid
-- Payload length valid
-- Required fields exist
+Main class:
+
+
+```java
+SessionManager
+
+```
 
 
 ---
 
-# 12. Message Lifecycle
+# 9. Audio Layer
+
+
+Responsibilities:
+
+
+- PCM buffering
+- Audio rendering
+- Device management
+
+
+Components:
+
+
+```
+
+AudioBuffer
+
+
+AudioRenderer
+
+
+AudioDeviceManager
+
+
+```
+
+
+---
+
+# 10. Native Layer
+
+
+Technology:
+
+
+JNA
+
+
+Bridge:
+
+
+```
+
+Java
+
+ |
+
+JNA
+
+ |
+
+Windows API
+
+ |
+
+WASAPI
+
+
+```
+
+
+---
+
+# 11. Audio Rendering Architecture
+
+
+```
+
+Audio Packet
+
+        |
+
+        v
+
+
+Ring Buffer
+
+        |
+
+        v
+
+
+Audio Renderer
+
+        |
+
+        v
+
+
+WASAPI
+
+        |
+
+        v
+
+
+Speaker
+
+
+```
+
+
+---
+
+# 12. Thread Model
+
+
+Threads:
+
+
+```
+JavaFX Thread
+
+
+Netty EventLoop
+
+
+Audio Render Thread
+
+
+Heartbeat Thread
+
+
+```
+
+
+---
+
+# 13. Startup Flow
+
+
+```
+
+Application Start
+
+
+↓
+
+Load Configuration
+
+
+↓
+
+Initialize Network
+
+
+↓
+
+Initialize Audio
+
+
+↓
+
+Start JavaFX
+
+
+↓
+
+Ready
+
+
+```
+
+
+---
+
+# 14. Shutdown Flow
+
+
+```
+
+Close UI
+
+
+↓
+
+Stop Streaming
+
+
+↓
+
+Release WASAPI
+
+
+↓
+
+Close Netty
+
+
+↓
+
+Exit
+
+
+```
+
+
+---
+
+# 15. Error Handling
+
+
+Network error:
+
+
+```
+Reconnect
+
+```
+
+
+Audio error:
+
+
+```
+Restart Renderer
+
+```
+
+
+Native error:
+
+
+```
+Fallback Device
+
+```
+
+
+---
+
+# 16. Configuration
+
+
+File:
+
+
+```
+application.yml
+
+```
 
 
 Example:
 
 
-```
-Discovery
+```yaml
+server:
+  port: 28766
 
-↓
 
-Handshake
+audio:
+  sampleRate: 48000
+  channels: 2
 
-↓
 
-Audio
+buffer:
+  size: 100
 
-↓
-
-Heartbeat
-
-↓
-
-Disconnect
 
 ```
 
 
 ---
 
-# 13. Future Messages
+# 17. Future Extension
 
 
-Reserved:
+Support:
 
 
-```
-0x07
-
-CODEC_NEGOTIATION
-
-
-0x08
-
-SYNC
-
-
-0x09
-
-DEVICE_GROUP
-
-
-```
+- macOS CoreAudio
+- Linux PipeWire
+- Opus codec
+- Multiple devices
 
 
 ---
@@ -716,86 +638,84 @@ DEVICE_GROUP
 # End
 
 
-This document defines all AudioBridge Protocol messages.
+This document defines the Desktop application architecture.
 ````
 
 ---
 
-# ✅ 验收清单
+# 完成后你的目录应该增加：
 
-创建：
-
-```text
-docs/03-protocol/04-ProtocolMessageDefinition.md
 ```
+docs
 
-检查：
+├── 02-architecture
 
-* [ ] Discovery定义完成
-* [ ] Handshake定义完成
-* [ ] Audio消息完成
-* [ ] Heartbeat完成
-* [ ] Control完成
-* [ ] Java模型可以直接映射
+├── 03-protocol
 
-提交：
+└── 04-desktop
 
-```bash
-git add .
+    └── 01-DesktopArchitecture.md
 
-git commit -m "docs(protocol): add protocol message definition"
-
-git push origin develop
 ```
 
 ---
 
-# 🎯 下一阶段 D-0014
+# 下一步 D-0015
 
-协议文档到这里基本完成。
+下一篇：
 
-下一步进入：
-
-# M4 - Implementation Design
-
-开始设计真实代码。
-
-第一篇：
-
-```text
-docs/04-desktop/01-DesktopArchitecture.md
+```
+docs/04-desktop/02-DesktopModuleDesign.md
 ```
 
-正式进入：
+会详细设计：
 
-## Windows Desktop 端设计
+## desktop-app 模块内部
 
 包括：
 
-* Java 21 工程结构
-* JavaFX UI架构
-* Netty Client/Server设计
-* SessionManager
-* AudioRenderer接口
-* WASAPI JNI/JNA设计
-* RingBuffer实现
-* 配置系统
-
-同时开始创建：
-
 ```text
-desktop-app/src/main/java/io/audiobridge/desktop/
+application
+    |
+    |
+session
+    |
+    |
+network
+    |
+    |
+audio
+    |
+    |
+native
 ```
 
-真正写代码。
+并开始确定：
+
+Java 类：
+
+```java
+AudioBridgeApplication
+
+SessionManager
+
+AudioServer
+
+AudioPipeline
+
+RingBuffer
+
+WasapiRenderer
+
+DeviceManager
+```
+
+完成后，我们就可以开始创建第一个 Java 类。
 
 ---
 
-到这里，AudioBridge 已经具备一个成熟开源项目的：
+你完成 D-0014 后告诉我：
 
-* 产品定义
-* 需求
-* 架构
-* 协议
+> 完成，继续 D-0015
 
-下一阶段开始进入**工程实现阶段**。继续推进。
+我们继续。
