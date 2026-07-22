@@ -1,58 +1,72 @@
 很好，我们继续。
 
-目前 AudioBridge 已经完成了**系统级架构设计闭环**：
+到这里，AudioBridge 已经完成了 **M2 架构设计阶段**，接下来正式进入：
 
-| Deliverable | 内容             | 状态 |
-| ----------- | -------------- | -- |
-| D-0001      | Project Vision | ✅  |
-| D-0002      | SRS需求规格        | ✅  |
-| D-0003      | 系统架构           | ✅  |
-| D-0004      | Gradle工程骨架     | ✅  |
-| D-0005      | 线程模型           | ✅  |
-| D-0006      | 网络架构           | ✅  |
-| D-0007      | 音频Pipeline     | ✅  |
-| D-0008      | 状态机设计          | ✅  |
+# M3 - Protocol Design（协议设计阶段）
 
-今天完成最后一篇架构阶段文档：
+这是整个项目从"架构图"走向"真实代码"的关键节点。
 
-# **D-0009：系统时序设计**
+之前我们定义：
 
-这篇的作用：
+```
+Android
+   |
+   | TCP
+   |
+Desktop
+```
 
-把之前的：
+但是双方到底传什么？
 
-* 模块
-* 线程
-* 网络
-* 音频
-* 状态
+怎么判断一个包是：
 
-串起来。
+* 音频？
+* 心跳？
+* 握手？
+* 控制命令？
 
-完成后，我们进入真正的工程设计阶段：
-
-> Protocol RFC + Java接口设计
+这些都必须由协议定义。
 
 ---
 
-# 📦 Deliverable D-0009
+## 当前项目状态
+
+| 阶段                   | 状态    |
+| -------------------- | ----- |
+| Project Vision       | ✅     |
+| Requirements         | ✅     |
+| Architecture         | ✅     |
+| Thread Model         | ✅     |
+| Network Architecture | ✅     |
+| Audio Pipeline       | ✅     |
+| State Machine        | ✅     |
+| Sequence Diagram     | ✅     |
+| Protocol Design      | 🚀 开始 |
+
+---
+
+# 📦 Deliverable D-0010
 
 ## Milestone
 
-```text
-M2 - Architecture Design
+```
+M3 - Protocol Design
 ```
 
 ## 文件
 
-```text
-docs/02-architecture/07-SequenceDiagram.md
+创建：
+
 ```
+docs/03-protocol/01-ProtocolSpecification.md
+```
+
+---
 
 ## Commit Message
 
-```bash
-docs(architecture): add system sequence diagrams
+```
+docs(protocol): add protocol specification v1
 ```
 
 ---
@@ -60,7 +74,7 @@ docs(architecture): add system sequence diagrams
 # 📄 文档内容（可直接复制）
 
 ````markdown
-# AudioBridge System Sequence Diagram
+# AudioBridge Protocol Specification
 
 > Version: v1.0  
 > Status: Draft  
@@ -69,496 +83,547 @@ docs(architecture): add system sequence diagrams
 
 # 1. Overview
 
-This document defines the major interaction sequences inside AudioBridge.
 
-The purpose is to describe:
+This document defines the communication protocol used by AudioBridge.
+
+
+The protocol is responsible for communication between:
+
+
+```
+Android Sender
+
+        |
+
+        |
+
+Desktop Receiver
+```
+
+
+The protocol supports:
+
 
 - Device discovery
-- Connection establishment
+- Connection handshake
 - Audio streaming
 - Heartbeat
-- Reconnection
+- Control command
+- Session termination
 
 
 ---
 
-# 2. Device Discovery Sequence
+# 2. Design Goals
 
 
-## Description
-
-Before audio transmission, Android must discover available desktop receivers.
+The protocol must provide:
 
 
-```mermaid
-sequenceDiagram
-
-
-participant A as Android
-
-participant U as UDP Broadcast
-
-participant D as Desktop
-
-
-A->>U: Discovery Request
-
-U->>D: Broadcast Message
-
-D->>U: Discovery Response
-
-U->>A: Device Information
-
-
-```
+- Low overhead
+- Easy serialization
+- Version compatibility
+- Debugging capability
+- Future extensibility
 
 
 ---
 
-# 3. Discovery Data Flow
+# 3. Communication Model
 
 
-```text
-
-Android
-
-|
-
-| Broadcast
-
-|
-
-Desktop
+AudioBridge uses:
 
 
-Response:
+## Discovery
 
-- Device ID
-- Device Name
-- IP
-- Port
-- Version
-
+Protocol:
 
 ```
-
-
----
-
-# 4. TCP Connection Sequence
-
-
-```mermaid
-sequenceDiagram
-
-
-participant A as Android
-
-participant D as Desktop
-
-
-A->>D: TCP Connect
-
-
-D-->>A: Accept
-
-
-A->>D: Handshake Request
-
-
-D->>A: Handshake Response
-
-
-A->>D: Session Ready
-
-
-D->>A: Ready
-
-
+UDP Broadcast
 ```
-
-
----
-
-# 5. Handshake Process
-
-
-Handshake exchanges:
-
-
-| Field | Description |
-|-|-|
-| Protocol Version | Compatibility |
-| Device ID | Identification |
-| Audio Format | PCM configuration |
-| Capability | Feature support |
-
-
-Example:
-
-
-```
-Version:
-
-1.0
-
-
-Sample Rate:
-
-48000
-
-
-Channel:
-
-Stereo
-
-```
-
-
----
-
-# 6. Audio Streaming Sequence
-
-
-```mermaid
-sequenceDiagram
-
-
-participant AR as AudioRecord
-
-participant AS as Android Sender
-
-participant N as Network
-
-participant R as Receiver
-
-participant B as Buffer
-
-participant W as WASAPI
-
-
-AR->>AS: PCM Frame
-
-
-AS->>N: Audio Packet
-
-
-N->>R: TCP Data
-
-
-R->>B: PCM Write
-
-
-B->>W: PCM Read
-
-
-W->>W: Render Audio
-
-
-```
-
-
----
-
-# 7. Audio Frame Timing
-
-
-Example:
-
-
-```
-
-Frame 1
-
-Timestamp:
-
-10:00:00.000
-
-
-Duration:
-
-20ms
-
-
-
-Frame 2
-
-Timestamp:
-
-10:00:00.020
-
-
-Duration:
-
-20ms
-
-
-```
-
-
----
-
-# 8. Heartbeat Sequence
 
 
 Purpose:
 
-Detect broken connection.
+Find available receivers.
 
 
-```mermaid
-sequenceDiagram
+---
+
+## Session Communication
 
 
-participant A as Android
+Protocol:
 
-participant D as Desktop
-
-
-D->>A: Heartbeat
-
-
-A->>D: Heartbeat Ack
+```
+TCP
+```
 
 
-Note over A,D:
+Purpose:
 
-Timeout:
+- Control
+- Audio
+- Heartbeat
 
-15 seconds
 
+---
+
+# 4. Packet Structure
+
+
+All messages use the same packet format.
+
+
+```
++----------------+
+| Header         |
++----------------+
+| Payload        |
++----------------+
 
 ```
 
 
 ---
 
-# 9. Network Failure Sequence
+# 5. Packet Header
 
 
-```mermaid
-sequenceDiagram
+Header size:
+
+```
+24 bytes
+```
 
 
-participant A as Android
-
-participant D as Desktop
+Structure:
 
 
-A->>D: Audio Packet
+| Field | Size | Description |
+|-|-|-|
+| Magic | 2 byte | Protocol identifier |
+| Version | 1 byte | Protocol version |
+| Type | 1 byte | Packet type |
+| Sequence | 8 byte | Packet sequence |
+| Timestamp | 8 byte | Microsecond timestamp |
+| Payload Length | 4 byte | Payload size |
 
 
-D--xA: Connection Lost
+---
+
+# 6. Magic
 
 
-D->>D: Detect Timeout
+Magic identifies AudioBridge packets.
 
 
-D->>D: Enter Reconnecting
+Value:
 
 
-D->>A: Reconnect
+```
+0xAB55
+```
 
 
-A->>D: Handshake
+Purpose:
 
 
-A->>D: Resume Streaming
+Prevent invalid packet processing.
 
+
+---
+
+# 7. Version
+
+
+Current:
+
+
+```
+1
+```
+
+
+Future versions may introduce:
+
+
+```
+2
+3
+...
+```
+
+
+Receiver should reject unsupported versions.
+
+
+---
+
+# 8. Packet Type
+
+
+Packet type definition:
+
+
+| Value | Name | Description |
+|-|-|-|
+|0x01|DISCOVERY|Device discovery|
+|0x02|HANDSHAKE|Session initialization|
+|0x03|AUDIO|PCM data|
+|0x04|HEARTBEAT|Keep alive|
+|0x05|CONTROL|Command|
+|0x06|DISCONNECT|Close session|
+
+
+---
+
+# 9. Discovery Packet
+
+
+## Request
+
+
+Type:
+
+
+```
+DISCOVERY
+```
+
+
+Payload:
+
+
+```
+deviceName
+
+clientVersion
 
 ```
 
 
 ---
 
-# 10. Buffer Starvation Sequence
+## Response
 
 
-When network delay occurs:
+Payload:
 
 
-```mermaid
-sequenceDiagram
+```
+deviceId
 
+deviceName
 
-participant N as Network
+ip
 
-participant B as Buffer
+port
 
-participant P as Player
-
-
-N->>B: Packet Delay
-
-
-B->>P: Buffer Empty
-
-
-P->>P: Insert Silence
-
-
-N->>B: Resume Data
-
-
-B->>P: Continue Playback
-
+version
 
 ```
 
 
 ---
 
-# 11. Application Startup Sequence
+# 10. Handshake Packet
 
 
-```mermaid
-sequenceDiagram
+Purpose:
 
 
-participant UI as JavaFX
-
-participant SM as SessionManager
-
-participant NET as Network
+Negotiate session parameters.
 
 
-UI->>SM: Start
+Request:
 
 
-SM->>NET: Initialize
+```
+clientVersion
+
+sampleRate
+
+channels
+
+bitDepth
+
+```
 
 
-NET->>SM: Ready
+Response:
 
 
-SM->>UI: Update Status
+```
+accepted
 
+serverVersion
+
+capabilities
 
 ```
 
 
 ---
 
-# 12. Shutdown Sequence
+# 11. Audio Packet
 
 
-```mermaid
-sequenceDiagram
+Audio packet is the most frequent packet.
 
 
-participant UI as User
-
-participant APP as Application
-
-participant AUDIO as Renderer
-
-participant NET as Network
+Structure:
 
 
-UI->>APP: Exit
+```
+Header
+
++
+
+AudioPayload
+
+```
 
 
-APP->>AUDIO: Stop
+Payload:
 
 
-APP->>NET: Close Connection
-
-
-NET->>APP: Closed
-
-
-APP->>APP: Release Resource
-
+```
+PCM bytes
 
 ```
 
 
 ---
 
-# 13. Complete System Flow
+# 12. Audio Parameters
 
 
-```mermaid
-flowchart LR
+Default:
 
 
-Discovery
+| Parameter | Value |
+|-|-|
+| Encoding | PCM |
+| Sample Rate | 48000Hz |
+| Channels | 2 |
+| Bit Depth |16bit |
 
--->
 
-Handshake
+---
 
--->
+# 13. Audio Packet Example
 
-Capture
 
--->
+Frame:
 
-Packetize
 
--->
+```
+Sequence:
 
-Transport
+10001
 
--->
 
-Decode
+Timestamp:
 
--->
+123456789
 
-Buffer
 
--->
+Payload:
 
-Render
-
+3840 bytes PCM
 
 ```
 
 
 ---
 
-# 14. Design Rules
+# 14. Heartbeat Packet
 
 
-## Rule 1
+Purpose:
 
-UI never controls audio thread directly.
+
+Detect connection status.
+
+
+Request:
+
+
+```
+HEARTBEAT
+
+```
+
+
+Response:
+
+
+```
+HEARTBEAT_ACK
+
+```
 
 
 ---
 
-## Rule 2
-
-Network never writes directly to audio device.
+# 15. Control Packet
 
 
----
-
-## Rule 3
-
-Audio renderer only reads from buffer.
+Control packet handles commands.
 
 
----
+Commands:
 
-## Rule 4
 
-State transition must be event driven.
+|Command|Description|
+|-|-|
+|START|Start playback|
+|STOP|Stop playback|
+|PAUSE|Pause|
+|RESUME|Resume|
 
 
 ---
 
-# 15. Future Extension
+# 16. Disconnect Packet
 
 
-Future sequences:
+Purpose:
 
 
-- Multi device synchronization
-- UDP streaming
-- Codec negotiation
-- Secure handshake
+Graceful session close.
+
+
+Payload:
+
+
+```
+reason
+
+```
+
+
+---
+
+# 17. Sequence Number
+
+
+Each packet has sequence.
+
+
+Purpose:
+
+
+- Debugging
+- Statistics
+- Detect abnormal order
+
+
+Example:
+
+
+```
+100
+
+101
+
+102
+
+```
+
+
+---
+
+# 18. Timestamp
+
+
+Timestamp generated by sender.
+
+
+Unit:
+
+
+```
+microsecond
+```
+
+
+Purpose:
+
+
+- Latency measurement
+- Synchronization
+
+
+---
+
+# 19. Error Handling
+
+
+Invalid packet:
+
+
+Action:
+
+
+```
+Discard
+
++
+
+Log
+
+```
+
+
+Unsupported version:
+
+
+```
+Close connection
+
+```
+
+
+---
+
+# 20. Extension Strategy
+
+
+Future packet types:
+
+
+```
+0x07 CODEC_NEGOTIATION
+
+0x08 DEVICE_SYNC
+
+0x09 MULTI_CHANNEL
+
+```
+
+
+Receiver must ignore unknown packet types safely.
+
+
+---
+
+# 21. Security
+
+
+Version 1.0:
+
+LAN trusted environment.
+
+
+Future:
+
+
+- TLS
+- Authentication
+- Encryption
 
 
 ---
@@ -566,7 +631,7 @@ Future sequences:
 # End
 
 
-This document defines the runtime interaction model of AudioBridge.
+This document defines AudioBridge Protocol v1.0.
 ````
 
 ---
@@ -575,115 +640,91 @@ This document defines the runtime interaction model of AudioBridge.
 
 创建：
 
-```text
-docs/02-architecture/07-SequenceDiagram.md
+```
+docs/03-protocol/01-ProtocolSpecification.md
 ```
 
 检查：
 
-* [ ] Mermaid 图正常
-* [ ] Discovery流程明确
-* [ ] Handshake明确
-* [ ] Streaming流程明确
-* [ ] Reconnect流程明确
+* [ ] Packet Header 定义完成
+* [ ] Packet Type 完成
+* [ ] Audio Packet 完成
+* [ ] Handshake 完成
+* [ ] 后续 Java 类可以直接映射
 
 提交：
 
 ```bash
 git add .
 
-git commit -m "docs(architecture): add system sequence diagrams"
+git commit -m "docs(protocol): add protocol specification v1"
 
 git push origin develop
 ```
 
 ---
 
-# 🎉 架构阶段完成
+# 下一阶段 D-0011
 
-至此：
-
-## M2 Architecture Design
-
-完成：
+下一篇：
 
 ```
-docs/
-├── 02-architecture/
-│
-├── 01-SystemArchitecture.md
-├── 02-ModuleDesign.md
-├── 03-ThreadModel.md
-├── 04-NetworkArchitecture.md
-├── 05-AudioPipeline.md
-├── 06-StateMachine.md
-└── 07-SequenceDiagram.md
+docs/03-protocol/02-PacketStructure.md
 ```
 
----
+这一篇会更加贴近代码。
 
-# 下一阶段：M3 Protocol Design（非常关键）
+会定义：
 
-下一篇进入：
+## Java对象模型
 
-```
-docs/03-protocol/
-```
-
-第一篇：
-
-```
-01-ProtocolSpecification.md
-```
-
-我们开始正式设计：
-
-## AudioBridge Protocol v1.0
-
-包括：
-
-### Packet Header
+例如：
 
 ```java
-Magic
-Version
-Type
-Sequence
-Timestamp
-PayloadLength
+public class PacketHeader {
+
+    private short magic;
+
+    private byte version;
+
+    private PacketType type;
+
+    private long sequence;
+
+    private long timestamp;
+
+    private int payloadLength;
+
+}
 ```
 
-### Packet Types
+以及：
 
-```
-DISCOVERY
-HANDSHAKE
-AUDIO
-HEARTBEAT
-CONTROL
-DISCONNECT
-```
+```java
+public class AudioPacket {
 
-### Java数据模型
+    private PacketHeader header;
 
-最终会对应：
+    private byte[] pcmData;
 
-```
-protocol/src/main/java/io/audiobridge/protocol/
-
-├── Packet.java
-├── PacketHeader.java
-├── PacketType.java
-├── AudioPacket.java
-├── HeartbeatPacket.java
-├── HandshakePacket.java
-└── ControlPacket.java
+}
 ```
 
----
+还会设计：
 
-从下一步开始，我们就从"架构设计"进入"代码接口设计"。
+* ByteBuffer 序列化
+* Netty Codec
+* Encoder
+* Decoder
+* 大小端
+* 二进制布局
 
-这也是 AudioBridge 从设计走向真正可运行软件的分界线。
+完成后，我们就可以真正开始写：
+
+```
+protocol/src/main/java
+```
+
+里的代码。
 
 继续推进。
