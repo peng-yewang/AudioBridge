@@ -1,79 +1,41 @@
 很好，我们继续。
 
-目前 AudioBridge 架构阶段已经进入收尾。
+目前 AudioBridge 已经完成了**系统级架构设计闭环**：
 
-当前完成：
+| Deliverable | 内容             | 状态 |
+| ----------- | -------------- | -- |
+| D-0001      | Project Vision | ✅  |
+| D-0002      | SRS需求规格        | ✅  |
+| D-0003      | 系统架构           | ✅  |
+| D-0004      | Gradle工程骨架     | ✅  |
+| D-0005      | 线程模型           | ✅  |
+| D-0006      | 网络架构           | ✅  |
+| D-0007      | 音频Pipeline     | ✅  |
+| D-0008      | 状态机设计          | ✅  |
 
-| Deliverable | 内容                                  | 状态 |
-| ----------- | ----------------------------------- | -- |
-| D-0001      | Project Vision                      | ✅  |
-| D-0002      | Software Requirements Specification | ✅  |
-| D-0003      | System Architecture                 | ✅  |
-| D-0004      | Gradle Multi Module Skeleton        | ✅  |
-| D-0005      | Thread Model                        | ✅  |
-| D-0006      | Network Architecture                | ✅  |
-| D-0007      | Audio Pipeline                      | ✅  |
+今天完成最后一篇架构阶段文档：
 
-今天进入：
+# **D-0009：系统时序设计**
 
-# **状态机设计（State Machine Design）**
+这篇的作用：
 
-这一篇非常重要。
+把之前的：
 
-为什么？
+* 模块
+* 线程
+* 网络
+* 音频
+* 状态
 
-因为 AudioBridge 是一个**长期运行的实时系统**。
+串起来。
 
-它不是：
+完成后，我们进入真正的工程设计阶段：
 
-```text
-点击按钮
-执行方法
-结束
-```
-
-而是：
-
-```text
-启动
-
-↓
-
-发现设备
-
-↓
-
-建立连接
-
-↓
-
-传输
-
-↓
-
-网络异常
-
-↓
-
-恢复
-
-↓
-
-继续播放
-```
-
-如果没有明确状态机，后面代码一定会出现：
-
-* if 嵌套越来越深
-* 重连逻辑混乱
-* UI 状态和业务状态不一致
-* 异常恢复困难
-
-所以我们现在先定义状态模型。
+> Protocol RFC + Java接口设计
 
 ---
 
-# 📦 Deliverable D-0008
+# 📦 Deliverable D-0009
 
 ## Milestone
 
@@ -84,13 +46,13 @@ M2 - Architecture Design
 ## 文件
 
 ```text
-docs/02-architecture/06-StateMachine.md
+docs/02-architecture/07-SequenceDiagram.md
 ```
 
 ## Commit Message
 
 ```bash
-docs(architecture): add system state machine design
+docs(architecture): add system sequence diagrams
 ```
 
 ---
@@ -98,7 +60,7 @@ docs(architecture): add system state machine design
 # 📄 文档内容（可直接复制）
 
 ````markdown
-# AudioBridge State Machine Design
+# AudioBridge System Sequence Diagram
 
 > Version: v1.0  
 > Status: Draft  
@@ -107,196 +69,190 @@ docs(architecture): add system state machine design
 
 # 1. Overview
 
-This document defines the state machines used by AudioBridge.
+This document defines the major interaction sequences inside AudioBridge.
 
-The system contains several independent state machines:
+The purpose is to describe:
 
-- Application State
-- Connection State
-- Audio Session State
-- Playback State
-- Error Recovery State
-
-
-The purpose is to provide predictable lifecycle management.
+- Device discovery
+- Connection establishment
+- Audio streaming
+- Heartbeat
+- Reconnection
 
 
 ---
 
-# 2. Design Principles
+# 2. Device Discovery Sequence
 
 
-## 2.1 Explicit State
+## Description
 
-All important lifecycle changes must be represented by explicit states.
-
-
-Bad:
+Before audio transmission, Android must discover available desktop receivers.
 
 
-```java
-if(connection != null && playing)
-```
+```mermaid
+sequenceDiagram
 
 
-Good:
+participant A as Android
+
+participant U as UDP Broadcast
+
+participant D as Desktop
 
 
-```java
-ConnectionState.STREAMING
+A->>U: Discovery Request
+
+U->>D: Broadcast Message
+
+D->>U: Discovery Response
+
+U->>A: Device Information
+
+
 ```
 
 
 ---
 
-## 2.2 State Transition Only
+# 3. Discovery Data Flow
 
-State changes must happen through controlled transitions.
+
+```text
+
+Android
+
+|
+
+| Broadcast
+
+|
+
+Desktop
+
+
+Response:
+
+- Device ID
+- Device Name
+- IP
+- Port
+- Version
+
+
+```
+
+
+---
+
+# 4. TCP Connection Sequence
+
+
+```mermaid
+sequenceDiagram
+
+
+participant A as Android
+
+participant D as Desktop
+
+
+A->>D: TCP Connect
+
+
+D-->>A: Accept
+
+
+A->>D: Handshake Request
+
+
+D->>A: Handshake Response
+
+
+A->>D: Session Ready
+
+
+D->>A: Ready
+
+
+```
+
+
+---
+
+# 5. Handshake Process
+
+
+Handshake exchanges:
+
+
+| Field | Description |
+|-|-|
+| Protocol Version | Compatibility |
+| Device ID | Identification |
+| Audio Format | PCM configuration |
+| Capability | Feature support |
 
 
 Example:
 
 
 ```
-CONNECTED
+Version:
 
-        |
-
-        v
+1.0
 
 
-STREAMING
+Sample Rate:
+
+48000
+
+
+Channel:
+
+Stereo
 
 ```
 
 
-No module can directly modify another module state.
-
-
 ---
 
-# 3. Application State Machine
+# 6. Audio Streaming Sequence
 
 
 ```mermaid
-stateDiagram-v2
+sequenceDiagram
 
 
-[*] --> STARTING
+participant AR as AudioRecord
 
+participant AS as Android Sender
 
-STARTING --> READY
+participant N as Network
 
+participant R as Receiver
 
-READY --> DISCOVERING
+participant B as Buffer
 
+participant W as WASAPI
 
-DISCOVERING --> READY
 
+AR->>AS: PCM Frame
 
-READY --> STOPPING
 
+AS->>N: Audio Packet
 
-STOPPING --> STOPPED
 
+N->>R: TCP Data
 
-STOPPED --> [*]
 
-```
+R->>B: PCM Write
 
----
 
-# 4. Application States
+B->>W: PCM Read
 
 
-## STARTING
-
-
-Application initialization.
-
-
-Tasks:
-
-- Load configuration
-- Initialize modules
-- Prepare services
-
-
----
-
-## READY
-
-
-System ready.
-
-
-Can:
-
-- Discover devices
-- Connect
-
-
----
-
-## DISCOVERING
-
-
-Searching available devices.
-
-
----
-
-## STOPPING
-
-
-Release resources.
-
-
----
-
-## STOPPED
-
-
-Application terminated.
-
-
----
-
-# 5. Connection State Machine
-
-
-```mermaid
-stateDiagram-v2
-
-
-[*] --> DISCONNECTED
-
-
-DISCONNECTED --> CONNECTING
-
-
-CONNECTING --> CONNECTED
-
-
-CONNECTED --> AUTHENTICATING
-
-
-AUTHENTICATING --> READY
-
-
-READY --> STREAMING
-
-
-STREAMING --> RECONNECTING
-
-
-RECONNECTING --> CONNECTING
-
-
-CONNECTING --> DISCONNECTED
-
-
-STREAMING --> DISCONNECTED
+W->>W: Render Audio
 
 
 ```
@@ -304,108 +260,37 @@ STREAMING --> DISCONNECTED
 
 ---
 
-# 6. Connection States
+# 7. Audio Frame Timing
 
 
-## DISCONNECTED
+Example:
 
 
-No active session.
+```
+
+Frame 1
+
+Timestamp:
+
+10:00:00.000
 
 
----
+Duration:
 
-## CONNECTING
-
-
-TCP connection establishing.
+20ms
 
 
----
 
-## CONNECTED
+Frame 2
 
+Timestamp:
 
-TCP established.
-
-
-Waiting for handshake.
+10:00:00.020
 
 
----
+Duration:
 
-## AUTHENTICATING
-
-
-Exchange protocol information.
-
-
-Verify:
-
-- Version
-- Capability
-
-
----
-
-## READY
-
-
-Connection available.
-
-No audio stream.
-
-
----
-
-## STREAMING
-
-
-Audio transmission active.
-
-
----
-
-## RECONNECTING
-
-
-Temporary failure recovery.
-
-
----
-
-# 7. Audio Session State Machine
-
-
-```mermaid
-stateDiagram-v2
-
-
-[*] --> IDLE
-
-
-IDLE --> PREPARING
-
-
-PREPARING --> CAPTURING
-
-
-CAPTURING --> BUFFERING
-
-
-BUFFERING --> PLAYING
-
-
-PLAYING --> PAUSED
-
-
-PAUSED --> PLAYING
-
-
-PLAYING --> STOPPING
-
-
-STOPPING --> IDLE
+20ms
 
 
 ```
@@ -413,102 +298,34 @@ STOPPING --> IDLE
 
 ---
 
-# 8. Audio States
-
-
-## IDLE
-
-
-No audio session.
-
-
----
-
-## PREPARING
-
-
-Initialize:
-
-- Audio capture
-- Buffer
-- Network
-
-
----
-
-## CAPTURING
-
-
-Android:
-
-AudioRecord active.
-
-
----
-
-## BUFFERING
-
-
-Waiting for enough data.
+# 8. Heartbeat Sequence
 
 
 Purpose:
 
-Avoid startup glitches.
-
-
----
-
-## PLAYING
-
-
-Normal playback.
-
-
----
-
-## PAUSED
-
-
-Audio temporarily stopped.
-
-
----
-
-## STOPPING
-
-
-Release audio resources.
-
-
----
-
-# 9. Playback State Machine
-
-
-Desktop only.
+Detect broken connection.
 
 
 ```mermaid
-stateDiagram-v2
+sequenceDiagram
 
 
-[*] --> STOPPED
+participant A as Android
+
+participant D as Desktop
 
 
-STOPPED --> STARTING
+D->>A: Heartbeat
 
 
-STARTING --> RUNNING
+A->>D: Heartbeat Ack
 
 
-RUNNING --> BUFFER_EMPTY
+Note over A,D:
 
+Timeout:
 
-BUFFER_EMPTY --> RUNNING
-
-
-RUNNING --> STOPPED
+15 seconds
 
 
 ```
@@ -516,26 +333,37 @@ RUNNING --> STOPPED
 
 ---
 
-# 10. Buffer State
+# 9. Network Failure Sequence
 
 
 ```mermaid
-stateDiagram-v2
+sequenceDiagram
 
 
-EMPTY
+participant A as Android
+
+participant D as Desktop
 
 
-EMPTY --> NORMAL
+A->>D: Audio Packet
 
 
-NORMAL --> FULL
+D--xA: Connection Lost
 
 
-FULL --> NORMAL
+D->>D: Detect Timeout
 
 
-NORMAL --> EMPTY
+D->>D: Enter Reconnecting
+
+
+D->>A: Reconnect
+
+
+A->>D: Handshake
+
+
+A->>D: Resume Streaming
 
 
 ```
@@ -543,72 +371,36 @@ NORMAL --> EMPTY
 
 ---
 
-# 11. Buffer Handling
+# 10. Buffer Starvation Sequence
 
 
-## Empty
-
-
-Cause:
-
-Network delay.
-
-
-Action:
-
-
-Insert silence frame.
-
-
----
-
-## Normal
-
-
-Normal operation.
-
-
----
-
-## Full
-
-
-Cause:
-
-Network faster than playback.
-
-
-Action:
-
-
-Drop oldest packets.
-
-
----
-
-# 12. Error State
+When network delay occurs:
 
 
 ```mermaid
-stateDiagram-v2
+sequenceDiagram
 
 
-[*] --> NORMAL
+participant N as Network
+
+participant B as Buffer
+
+participant P as Player
 
 
-NORMAL --> WARNING
+N->>B: Packet Delay
 
 
-WARNING --> RECOVERING
+B->>P: Buffer Empty
 
 
-RECOVERING --> NORMAL
+P->>P: Insert Silence
 
 
-RECOVERING --> FAILED
+N->>B: Resume Data
 
 
-FAILED --> [*]
+B->>P: Continue Playback
 
 
 ```
@@ -616,150 +408,157 @@ FAILED --> [*]
 
 ---
 
-# 13. Error Handling Rules
+# 11. Application Startup Sequence
 
 
-## Network Error
+```mermaid
+sequenceDiagram
 
 
-Flow:
+participant UI as JavaFX
+
+participant SM as SessionManager
+
+participant NET as Network
 
 
-```
-STREAMING
+UI->>SM: Start
 
-↓
 
-RECONNECTING
+SM->>NET: Initialize
 
-↓
 
-CONNECTING
+NET->>SM: Ready
 
-↓
 
-STREAMING
+SM->>UI: Update Status
+
 
 ```
 
 
 ---
 
-## Audio Error
+# 12. Shutdown Sequence
 
 
-Flow:
+```mermaid
+sequenceDiagram
 
 
-```
-PLAYING
+participant UI as User
 
-↓
+participant APP as Application
 
-STOPPING
+participant AUDIO as Renderer
 
-↓
+participant NET as Network
 
-PREPARING
 
-↓
+UI->>APP: Exit
 
-PLAYING
+
+APP->>AUDIO: Stop
+
+
+APP->>NET: Close Connection
+
+
+NET->>APP: Closed
+
+
+APP->>APP: Release Resource
+
 
 ```
 
 
 ---
 
-# 14. State Event Model
+# 13. Complete System Flow
 
 
-State transition example:
+```mermaid
+flowchart LR
 
 
-```
-Event:
+Discovery
 
-ConnectionLost
+-->
 
+Handshake
 
-Current:
+-->
 
-STREAMING
+Capture
 
+-->
 
-Next:
+Packetize
 
-RECONNECTING
+-->
 
-```
+Transport
 
+-->
 
-Events:
+Decode
 
+-->
 
-| Event | Description |
-|-|-|
-| DeviceFound | Discovery result |
-| ConnectSuccess | TCP connected |
-| HandshakeSuccess | Protocol ready |
-| AudioStart | Start stream |
-| NetworkLost | Connection lost |
-| BufferEmpty | Audio starvation |
-| StopRequest | User stop |
+Buffer
 
+-->
 
----
+Render
 
-# 15. Implementation Guidance
-
-
-Recommended implementation:
-
-
-```java
-public interface StateMachine<S,E>{
-
-
-    void dispatch(E event);
-
-
-    S currentState();
-
-
-}
 
 ```
 
 
-Each module owns its state machine.
+---
+
+# 14. Design Rules
+
+
+## Rule 1
+
+UI never controls audio thread directly.
 
 
 ---
 
-# 16. State Ownership
+## Rule 2
 
-
-| State | Owner |
-|-|-|
-| Application | ApplicationManager |
-| Connection | SessionManager |
-| Audio | AudioSession |
-| Playback | AudioRenderer |
-| Buffer | BufferManager |
+Network never writes directly to audio device.
 
 
 ---
 
-# 17. Future Extension
+## Rule 3
+
+Audio renderer only reads from buffer.
 
 
-Future states may include:
+---
 
-- CONNECTING_SECURE
-- DEVICE_AUTHENTICATED
-- MULTI_CHANNEL_SYNC
-- LOW_LATENCY_MODE
+## Rule 4
+
+State transition must be event driven.
+
+
+---
+
+# 15. Future Extension
+
+
+Future sequences:
+
+
+- Multi device synchronization
+- UDP streaming
+- Codec negotiation
+- Secure handshake
 
 
 ---
@@ -767,9 +566,7 @@ Future states may include:
 # End
 
 
-This document defines AudioBridge lifecycle management.
-
-All modules should implement lifecycle control according to this design.
+This document defines the runtime interaction model of AudioBridge.
 ````
 
 ---
@@ -779,132 +576,114 @@ All modules should implement lifecycle control according to this design.
 创建：
 
 ```text
-docs/02-architecture/06-StateMachine.md
+docs/02-architecture/07-SequenceDiagram.md
 ```
 
 检查：
 
-* [ ] 状态机 Mermaid 正常显示
-* [ ] Connection 生命周期明确
-* [ ] Audio 生命周期明确
-* [ ] Buffer 状态明确
+* [ ] Mermaid 图正常
+* [ ] Discovery流程明确
+* [ ] Handshake明确
+* [ ] Streaming流程明确
+* [ ] Reconnect流程明确
 
 提交：
 
 ```bash
 git add .
 
-git commit -m "docs(architecture): add system state machine design"
+git commit -m "docs(architecture): add system sequence diagrams"
 
 git push origin develop
 ```
 
 ---
 
-# 下一阶段 D-0009
+# 🎉 架构阶段完成
 
-下一篇：
+至此：
 
-```text
-docs/02-architecture/07-SequenceDiagram.md
+## M2 Architecture Design
+
+完成：
+
+```
+docs/
+├── 02-architecture/
+│
+├── 01-SystemArchitecture.md
+├── 02-ModuleDesign.md
+├── 03-ThreadModel.md
+├── 04-NetworkArchitecture.md
+├── 05-AudioPipeline.md
+├── 06-StateMachine.md
+└── 07-SequenceDiagram.md
 ```
 
-我们会设计**完整业务时序图**。
+---
+
+# 下一阶段：M3 Protocol Design（非常关键）
+
+下一篇进入：
+
+```
+docs/03-protocol/
+```
+
+第一篇：
+
+```
+01-ProtocolSpecification.md
+```
+
+我们开始正式设计：
+
+## AudioBridge Protocol v1.0
 
 包括：
 
-## 1. 设备发现流程
+### Packet Header
 
-```text
-Android
-  |
-  | UDP Broadcast
-  |
-Desktop
+```java
+Magic
+Version
+Type
+Sequence
+Timestamp
+PayloadLength
+```
+
+### Packet Types
+
+```
+DISCOVERY
+HANDSHAKE
+AUDIO
+HEARTBEAT
+CONTROL
+DISCONNECT
+```
+
+### Java数据模型
+
+最终会对应：
+
+```
+protocol/src/main/java/io/audiobridge/protocol/
+
+├── Packet.java
+├── PacketHeader.java
+├── PacketType.java
+├── AudioPacket.java
+├── HeartbeatPacket.java
+├── HandshakePacket.java
+└── ControlPacket.java
 ```
 
 ---
 
-## 2. 建立连接流程
+从下一步开始，我们就从"架构设计"进入"代码接口设计"。
 
-```text
-Android
+这也是 AudioBridge 从设计走向真正可运行软件的分界线。
 
-TCP Connect
-
-Desktop
-
-Handshake
-
-Session Ready
-```
-
----
-
-## 3. 音频播放流程
-
-```text
-AudioRecord
-
-↓
-
-Packet
-
-↓
-
-Netty
-
-↓
-
-Decoder
-
-↓
-
-RingBuffer
-
-↓
-
-WASAPI
-```
-
----
-
-## 4. 断线恢复流程
-
-```text
-Network Lost
-
-↓
-
-Heartbeat Timeout
-
-↓
-
-Reconnect
-
-↓
-
-Resume
-```
-
----
-
-完成 D-0009 后，我们就可以进入：
-
-> **Protocol RFC 设计阶段**
-
-也就是正式定义：
-
-```
-protocol/
-
-├── AudioPacket
-├── HeartbeatPacket
-├── ControlPacket
-├── DiscoveryPacket
-└── HandshakePacket
-```
-
-的数据结构。
-
-这一步之后，代码开发会真正开始。继续推进。
+继续推进。
