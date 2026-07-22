@@ -1,48 +1,95 @@
 很好，我们继续。
 
-目前 AudioBridge 进入：
+目前 AudioBridge 已经完成：
 
 # M4 - Implementation Design
 
-当前完成：
+进度：
 
-| Deliverable | 内容                          | 状态 |
-| ----------- | --------------------------- | -- |
-| D-0014      | Desktop Architecture Design | ✅  |
-| D-0015      | Desktop Module Design       | ✅  |
+| Deliverable | 内容                    | 状态 |
+| ----------- | --------------------- | -- |
+| D-0014      | Desktop Architecture  | ✅  |
+| D-0015      | Desktop Module Design | ✅  |
+| D-0016      | Desktop Class Design  | ✅  |
 
-现在进入：
+现在完成 Desktop 端最后一个设计文档：
 
-# D-0016 Desktop Class Design
+# D-0017 Desktop Startup Sequence Design
 
-这一篇非常关键。
+这篇完成后，Desktop 设计阶段结束。
 
-前面定义的是：
+下一阶段：
 
-> 模块怎么划分
+> M5 - Core Implementation
 
-这一篇开始定义：
-
-> 每个 Java 类具体负责什么
-
-完成后，我们就可以开始真正创建：
-
-```text
-desktop-app/src/main/java/io/audiobridge/desktop
-```
-
-里的代码。
+我们开始真正创建 Java 文件。
 
 ---
 
-# 📦 Deliverable D-0016
+# 为什么需要启动流程？
+
+一个实时音频软件启动顺序很重要。
+
+错误顺序：
+
+```
+启动UI
+
+↓
+
+收到音频
+
+↓
+
+发现WASAPI没初始化
+
+↓
+
+播放失败
+
+```
+
+正确：
+
+```
+Application
+
+↓
+
+Load Config
+
+↓
+
+Initialize Context
+
+↓
+
+Start Audio Engine
+
+↓
+
+Start Network Server
+
+↓
+
+Show UI
+
+↓
+
+Accept Connection
+
+```
+
+---
+
+# 📦 Deliverable D-0017
 
 ## 文件
 
 创建：
 
 ```text
-docs/04-desktop/03-DesktopClassDesign.md
+docs/04-desktop/04-DesktopStartupSequence.md
 ```
 
 ---
@@ -52,7 +99,7 @@ docs/04-desktop/03-DesktopClassDesign.md
 ```bash
 git add .
 
-git commit -m "docs(desktop): add desktop class design"
+git commit -m "docs(desktop): add desktop startup sequence design"
 
 git push origin develop
 ```
@@ -62,7 +109,7 @@ git push origin develop
 # 📄 文档内容（直接复制）
 
 ````markdown
-# AudioBridge Desktop Class Design
+# AudioBridge Desktop Startup Sequence Design
 
 > Version: v1.0  
 > Platform: Windows  
@@ -72,696 +119,57 @@ git push origin develop
 # 1. Overview
 
 
-This document defines the core Java classes of AudioBridge Desktop application.
+This document defines the startup and shutdown lifecycle of AudioBridge Desktop.
 
 
-The design follows:
+The goal:
 
 
-- Single Responsibility Principle
-- Dependency Injection
-- Event Driven Architecture
-
-
----
-
-# 2. Package Structure
-
-
-```
-io.audiobridge.desktop
-
-
-├── application
-
-├── session
-
-├── network
-
-├── audio
-
-├── nativeapi
-
-├── ui
-
-├── config
-
-└── common
-
-
-```
+- Predictable initialization
+- Safe resource allocation
+- Graceful shutdown
 
 
 ---
 
-# 3. Application Classes
+# 2. Startup Architecture
 
 
-## 3.1 AudioBridgeApplication
-
-
-Location:
+Overall startup:
 
 
 ```
-application
 
-```
+JVM Start
 
+    |
 
-Responsibility:
+    v
 
+JavaFX Application
 
-JavaFX application entry point.
+    |
 
-
-Definition:
-
-
-```java
-public class AudioBridgeApplication
-        extends Application {
-
-
-    @Override
-    public void start(Stage stage);
-
-
-}
-
-```
-
-
-Responsibilities:
-
-
-- Start UI
-- Initialize context
-- Shutdown handling
-
-
----
-
-# 3.2 ApplicationContext
-
-
-Responsibility:
-
-
-Application dependency container.
-
-
-Example:
-
-
-```java
-public class ApplicationContext {
-
-
-    private SessionManager sessionManager;
-
-
-    private AudioPipeline audioPipeline;
-
-
-    private AudioServer audioServer;
-
-
-}
-
-```
-
-
----
-
-# 4. Network Classes
-
-
-## 4.1 AudioServer
-
-
-Package:
-
-
-```
-network
-
-```
-
-
-Responsibility:
-
-
-Start Netty TCP server.
-
-
-Interface:
-
-
-```java
-public class AudioServer {
-
-
-    void start();
-
-
-    void stop();
-
-
-}
-
-```
-
-
-Lifecycle:
-
-
-```
-START
-
-↓
-
-LISTENING
-
-↓
-
-STOPPED
-
-```
-
-
----
-
-# 4.2 NetworkHandler
-
-
-Responsibility:
-
-
-Handle incoming packets.
-
-
-```java
-public class NetworkHandler
-        extends SimpleChannelInboundHandler<Packet>{
-
-
-}
-
-```
-
-
-Process:
-
-
-```
-Packet
-
-↓
-
-SessionManager
-
-↓
-
-AudioPipeline
-
-```
-
-
----
-
-# 4.3 ChannelManager
-
-
-Responsibility:
-
-
-Manage Netty channels.
-
-
-Methods:
-
-
-```java
-Channel getChannel();
-
-
-void close();
-
-```
-
-
----
-
-# 5. Session Classes
-
-
-## 5.1 SessionManager
-
-
-Core class.
-
-
-Responsibilities:
-
-
-- Create sessions
-- Maintain state
-- Handle lifecycle
-
-
-Interface:
-
-
-```java
-public class SessionManager {
-
-
-    Session create();
-
-
-    void close();
-
-
-}
-
-```
-
-
----
-
-# 5.2 AudioSession
-
-
-Represents one Android connection.
-
-
-Fields:
-
-
-```java
-public class AudioSession {
-
-
-    String sessionId;
-
-
-    Channel channel;
-
-
-    SessionState state;
-
-
-    AudioPipeline pipeline;
-
-
-}
-
-```
-
-
----
-
-# 5.3 SessionState
-
-
-Enum:
-
-
-```java
-public enum SessionState {
-
-
-    CONNECTED,
-
-
-    READY,
-
-
-    STREAMING,
-
-
-    CLOSED
-
-
-}
-
-```
-
-
----
-
-# 6. Audio Classes
-
-
-# 6.1 AudioPipeline
-
-
-Core audio processing pipeline.
-
-
-Flow:
-
-
-```
-
-Packet
-
-↓
-
-PCM
-
-↓
-
-Buffer
-
-↓
-
-Renderer
-
-
-```
-
-
-Interface:
-
-
-```java
-public class AudioPipeline {
-
-
-    void start();
-
-
-    void process(AudioPacket packet);
-
-
-    void stop();
-
-
-}
-
-```
-
-
----
-
-# 6.2 RingBuffer
-
-
-Purpose:
-
-
-Store PCM data.
-
-
-Interface:
-
-
-```java
-public class RingBuffer {
-
-
-    void write(byte[] data);
-
-
-    int read(byte[] target);
-
-
-    int available();
-
-
-}
-
-```
-
-
-Requirements:
-
-
-- Thread safe
-- No blocking audio thread
-
-
----
-
-# 6.3 JitterBuffer
-
-
-Purpose:
-
-
-Smooth network jitter.
-
-
-Interface:
-
-
-```java
-public class JitterBuffer {
-
-
-    void offer(AudioPacket packet);
-
-
-    AudioPacket poll();
-
-
-}
-
-```
-
-
----
-
-# 7. Renderer Classes
-
-
-## 7.1 AudioRenderer
-
-
-Interface:
-
-
-```java
-public interface AudioRenderer {
-
-
-    void start();
-
-
-    void render(byte[] pcm);
-
-
-    void stop();
-
-
-}
-
-```
-
-
----
-
-# 7.2 WasapiRenderer
-
-
-Implementation:
-
-
-```
-audio.renderer
-
-```
-
-
-Responsibilities:
-
-
-- Open WASAPI device
-- Write PCM
-- Manage buffer
-
-
-Interface:
-
-
-```java
-public class WasapiRenderer
-        implements AudioRenderer{
-
-
-}
-
-```
-
-
----
-
-# 8. Native Classes
-
-
-## 8.1 WasapiClient
-
-
-JNA wrapper.
-
-
-Responsibilities:
-
-
-- Initialize COM
-- Connect audio endpoint
-
-
-Example:
-
-
-```java
-public class WasapiClient {
-
-
-    void initialize();
-
-
-    void release();
-
-
-}
-
-```
-
-
----
-
-# 8.2 WasapiDevice
-
-
-Represents audio output device.
-
-
-Fields:
-
-
-```java
-String id;
-
-String name;
-
-```
-
-
----
-
-# 9. Configuration Classes
-
-
-## ApplicationConfig
-
-
-```java
-public class ApplicationConfig {
-
-
-    NetworkConfig network;
-
-
-    AudioConfig audio;
-
-
-}
-
-```
-
-
----
-
-# AudioConfig
-
-
-```java
-public class AudioConfig {
-
-
-    int sampleRate;
-
-
-    int channels;
-
-
-    int bufferSize;
-
-
-}
-
-```
-
-
----
-
-# 10. Event System
-
-
-Modules communicate through events.
-
-
-Example:
-
-
-```
-
-Network
-
- |
-
- v
-
-
-AudioEventBus
-
-
- |
-
- v
-
-
-UI
-
-
-```
-
-
----
-
-# 11. Main Runtime Flow
-
-
-Startup:
-
-
-```
-
-AudioBridgeApplication
-
-        |
+    v
 
 ApplicationContext
 
-        |
+    |
 
-AudioServer
+    +----------------+
 
-        |
+    |                |
 
-SessionManager
+    v                v
 
-        |
+Audio Engine     Network Server
 
-AudioPipeline
 
-        |
+    |
 
-WasapiRenderer
+    v
+
+Ready State
 
 
 ```
@@ -769,80 +177,488 @@ WasapiRenderer
 
 ---
 
-# 12. Dependency Rules
+# 3. Startup Sequence
 
 
-Allowed:
+```mermaid
+sequenceDiagram
+
+
+participant JVM
+
+participant APP as Application
+
+participant CTX as Context
+
+participant AUDIO as Audio Engine
+
+participant NET as Netty Server
+
+participant UI as JavaFX UI
+
+
+JVM->>APP: Launch
+
+
+APP->>CTX: Initialize
+
+
+CTX->>CTX: Load Configuration
+
+
+CTX->>AUDIO: Initialize Renderer
+
+
+AUDIO->>AUDIO: Initialize WASAPI
+
+
+CTX->>NET: Start Server
+
+
+NET->>NET: Bind Port
+
+
+CTX->>UI: Create Window
+
+
+UI->>APP: Ready
 
 
 ```
-
-UI
-
- ↓
-
-Application
-
- ↓
-
-Session
-
- ↓
-
-Audio
-
-
-```
-
-
-Forbidden:
-
-
-```
-Network
-
- ↓
-
-WASAPI
-
-```
-
-
-Network only sends data.
 
 
 ---
 
-# 13. Thread Rules
+# 4. Initialization Order
 
 
-|Class|Thread|
-|-|-|
-|JavaFX|UI|
-|AudioServer|Netty|
-|SessionManager|Event|
-|AudioPipeline|Audio|
-|WasapiRenderer|Audio|
+The order is fixed:
+
+
+```
+
+1. Configuration
+
+2. Logging
+
+3. Event System
+
+4. Audio System
+
+5. Network System
+
+6. UI
+
+
+```
 
 
 ---
 
-# 14. Future Extension
+# 5. Configuration Initialization
 
 
-Possible classes:
+Class:
 
 
 ```
-OpusDecoder
-
-UdpTransport
-
-MultiRoomSession
-
-DeviceSynchronizer
+ApplicationConfigLoader
 
 ```
+
+
+Responsibilities:
+
+
+- Read application.yml
+- Validate parameters
+- Create configuration object
+
+
+Example:
+
+
+```yaml
+audio:
+  sampleRate: 48000
+  channels: 2
+
+
+network:
+  port: 28766
+
+```
+
+
+---
+
+# 6. Logging Initialization
+
+
+Technology:
+
+
+```
+SLF4J
+
++
+
+Logback
+
+
+```
+
+
+Must initialize before other modules.
+
+
+---
+
+# 7. Audio Initialization
+
+
+Sequence:
+
+
+```
+
+Create AudioPipeline
+
+        |
+
+        v
+
+Create Buffer
+
+
+        |
+
+        v
+
+Initialize Renderer
+
+
+        |
+
+        v
+
+Initialize WASAPI
+
+
+```
+
+
+---
+
+# 8. Network Initialization
+
+
+Sequence:
+
+
+```
+
+Create AudioServer
+
+
+        |
+
+        v
+
+
+Create Netty Bootstrap
+
+
+        |
+
+        v
+
+
+Bind Port
+
+
+        |
+
+        v
+
+
+Accept Connection
+
+
+```
+
+
+---
+
+# 9. UI Initialization
+
+
+JavaFX UI displays:
+
+
+- Connection status
+- Audio device
+- Buffer status
+- Latency
+
+
+UI does not initialize audio.
+
+
+---
+
+# 10. Ready State
+
+
+After successful startup:
+
+
+System state:
+
+
+```
+READY
+
+```
+
+
+Meaning:
+
+
+- Network listening
+- Audio engine ready
+- UI available
+
+
+---
+
+# 11. Android Connection Flow
+
+
+After startup:
+
+
+```
+
+Android Device
+
+        |
+
+        v
+
+Discovery
+
+
+        |
+
+        v
+
+TCP Connect
+
+
+        |
+
+        v
+
+Handshake
+
+
+        |
+
+        v
+
+Streaming
+
+
+```
+
+
+---
+
+# 12. Shutdown Sequence
+
+
+```mermaid
+sequenceDiagram
+
+
+participant UI
+
+participant APP
+
+participant SESSION
+
+participant AUDIO
+
+participant NET
+
+
+UI->>APP: Exit Request
+
+
+APP->>SESSION: Close Sessions
+
+
+SESSION->>AUDIO: Stop Pipeline
+
+
+AUDIO->>AUDIO: Release WASAPI
+
+
+APP->>NET: Stop Server
+
+
+NET->>NET: Close Channels
+
+
+APP->>APP: Release Resources
+
+
+```
+
+
+---
+
+# 13. Shutdown Order
+
+
+Reverse startup order:
+
+
+```
+
+1. Stop UI
+
+2. Stop Sessions
+
+3. Stop Audio
+
+4. Release Native Resources
+
+5. Stop Network
+
+6. Exit JVM
+
+
+```
+
+
+---
+
+# 14. Failure Handling
+
+
+## Audio Initialization Failed
+
+
+Action:
+
+
+```
+
+Log Error
+
+↓
+
+Fallback Device
+
+↓
+
+Continue Startup
+
+
+```
+
+
+---
+
+## Network Failed
+
+
+Action:
+
+
+```
+
+Retry Bind
+
+↓
+
+Report Status
+
+
+```
+
+
+---
+
+## Native Error
+
+
+Action:
+
+
+```
+
+Release Resource
+
+↓
+
+Shutdown Audio Module
+
+
+```
+
+
+---
+
+# 15. Main Application Skeleton
+
+
+Final:
+
+
+```java
+public class AudioBridgeApplication 
+        extends Application {
+
+
+    private ApplicationContext context;
+
+
+    @Override
+    public void start(Stage stage){
+
+
+        context.initialize();
+
+
+        context.start();
+
+
+        showUI(stage);
+
+
+    }
+
+
+}
+
+```
+
+
+---
+
+# 16. Future Improvement
+
+
+Possible additions:
+
+
+- Auto startup
+- Windows Service Mode
+- Tray Application
+- Background Running
 
 
 ---
@@ -850,106 +666,110 @@ DeviceSynchronizer
 # End
 
 
-This document defines the Desktop core class architecture.
+This document defines the Desktop startup lifecycle.
 ````
 
 ---
 
-# ✅ 验收清单
+# ✅ 验收
 
 创建：
 
 ```text
-docs/04-desktop/03-DesktopClassDesign.md
+docs/04-desktop/04-DesktopStartupSequence.md
 ```
 
-确认：
+检查：
 
-* [ ] 核心类已经确定
-* [ ] 包结构确定
-* [ ] 方法职责明确
-* [ ] 后续编码有依据
+* [ ] 启动顺序明确
+* [ ] WASAPI初始化位置明确
+* [ ] Netty启动位置明确
+* [ ] Shutdown流程明确
 
 提交：
 
 ```bash
 git add .
 
-git commit -m "docs(desktop): add desktop class design"
+git commit -m "docs(desktop): add desktop startup sequence design"
 
 git push origin develop
 ```
 
 ---
 
-# 下一阶段 D-0017
+# 🎉 Desktop设计阶段完成
 
-下一篇进入真正编码前最后一个设计：
+现在你的文档体系：
+
+```
+docs
+
+├── 02-architecture
+
+├── 03-protocol
+
+└── 04-desktop
+
+    ├── 01-DesktopArchitecture.md
+
+    ├── 02-DesktopModuleDesign.md
+
+    ├── 03-DesktopClassDesign.md
+
+    └── 04-DesktopStartupSequence.md
+
+```
+
+---
+
+# 下一阶段 M5：Core Implementation 🚀
+
+正式进入写代码。
+
+第一步：
+
+## D-0018 Protocol Module Implementation
+
+我们开始创建：
 
 ```text
-docs/04-desktop/04-DesktopStartupSequence.md
+protocol/src/main/java/io/audiobridge/protocol/
 ```
 
-设计：
-
-## Desktop启动流程
-
-包括：
-
-### JavaFX启动
-
-↓
-
-### Spring式Context初始化
-
-↓
-
-### Netty Server启动
-
-↓
-
-### WASAPI初始化
-
-↓
-
-### 等待Android连接
-
-同时确定：
-
-启动代码最终会类似：
-
-```java
-public void start(Stage stage){
-
-    context.initialize();
-
-    audioServer.start();
-
-    renderer.start();
-
-    showUI();
-
-}
-```
-
-完成 D-0017 后：
-
-我们就正式开始创建：
+文件：
 
 ```
-desktop-app
-    |
-    src/main/java
+Packet.java
+
+PacketHeader.java
+
+PacketType.java
+
+AudioPacket.java
+
+HeartbeatPacket.java
+
+HandshakePacket.java
+
+ControlPacket.java
 ```
 
-第一批 Java 文件。
+并实现：
 
-下一阶段会开始真正写代码：
+* Java Record/Class设计
+* ByteBuffer序列化
+* Netty Codec接口
+* 单元测试
 
-1. `protocol` 模块代码
-2. `desktop` 模块代码
-3. Netty Server
-4. RingBuffer
-5. WASAPI接口
+这是整个项目第一批真正代码。
 
-继续推进。
+下一条开始：
+
+# D-0018 Protocol Module Code Implementation
+
+你继续回复：
+
+> 开始编码
+
+我们进入代码阶段。
