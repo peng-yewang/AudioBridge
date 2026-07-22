@@ -1,55 +1,52 @@
 很好，我们继续。
 
-到这里，AudioBridge 已经完成了 **M2 架构设计阶段**，接下来正式进入：
+目前 AudioBridge 已经进入 **协议设计阶段**。
 
-# M3 - Protocol Design（协议设计阶段）
+当前完成：
 
-这是整个项目从"架构图"走向"真实代码"的关键节点。
+| Deliverable | 内容                     | 状态 |
+| ----------- | ---------------------- | -- |
+| D-0001      | Project Vision         | ✅  |
+| D-0002      | SRS                    | ✅  |
+| D-0003      | System Architecture    | ✅  |
+| D-0004      | Gradle Skeleton        | ✅  |
+| D-0005      | Thread Model           | ✅  |
+| D-0006      | Network Architecture   | ✅  |
+| D-0007      | Audio Pipeline         | ✅  |
+| D-0008      | State Machine          | ✅  |
+| D-0009      | Sequence Diagram       | ✅  |
+| D-0010      | Protocol Specification | ✅  |
 
-之前我们定义：
+现在进入：
 
+# D-0011 Protocol Packet Structure Design
+
+这一篇开始直接影响代码。
+
+完成后，我们可以创建：
+
+```text
+protocol/src/main/java/io/audiobridge/protocol/
 ```
-Android
-   |
-   | TCP
-   |
-Desktop
+
+并实现：
+
+```java
+Packet
+PacketHeader
+AudioPacket
+HeartbeatPacket
+HandshakePacket
+ControlPacket
 ```
-
-但是双方到底传什么？
-
-怎么判断一个包是：
-
-* 音频？
-* 心跳？
-* 握手？
-* 控制命令？
-
-这些都必须由协议定义。
 
 ---
 
-## 当前项目状态
-
-| 阶段                   | 状态    |
-| -------------------- | ----- |
-| Project Vision       | ✅     |
-| Requirements         | ✅     |
-| Architecture         | ✅     |
-| Thread Model         | ✅     |
-| Network Architecture | ✅     |
-| Audio Pipeline       | ✅     |
-| State Machine        | ✅     |
-| Sequence Diagram     | ✅     |
-| Protocol Design      | 🚀 开始 |
-
----
-
-# 📦 Deliverable D-0010
+# 📦 Deliverable D-0011
 
 ## Milestone
 
-```
+```text
 M3 - Protocol Design
 ```
 
@@ -57,16 +54,16 @@ M3 - Protocol Design
 
 创建：
 
-```
-docs/03-protocol/01-ProtocolSpecification.md
+```text
+docs/03-protocol/02-PacketStructure.md
 ```
 
 ---
 
 ## Commit Message
 
-```
-docs(protocol): add protocol specification v1
+```bash
+docs(protocol): add packet structure design
 ```
 
 ---
@@ -74,7 +71,7 @@ docs(protocol): add protocol specification v1
 # 📄 文档内容（可直接复制）
 
 ````markdown
-# AudioBridge Protocol Specification
+# AudioBridge Packet Structure Design
 
 > Version: v1.0  
 > Status: Draft  
@@ -83,294 +80,189 @@ docs(protocol): add protocol specification v1
 
 # 1. Overview
 
+This document defines the binary packet structure used by AudioBridge.
 
-This document defines the communication protocol used by AudioBridge.
+The protocol is designed for:
 
-
-The protocol is responsible for communication between:
-
-
-```
-Android Sender
-
-        |
-
-        |
-
-Desktop Receiver
-```
-
-
-The protocol supports:
-
-
-- Device discovery
-- Connection handshake
-- Audio streaming
-- Heartbeat
-- Control command
-- Session termination
-
-
----
-
-# 2. Design Goals
-
-
-The protocol must provide:
-
-
+- High performance
 - Low overhead
 - Easy serialization
-- Version compatibility
-- Debugging capability
-- Future extensibility
+- Netty compatibility
+
+
+All communication packets follow a unified structure.
 
 
 ---
 
-# 3. Communication Model
+# 2. Binary Layout
+
+
+Every packet:
+
+
+```
++----------------+
+| Packet Header  |
+| 24 bytes       |
++----------------+
+| Payload        |
+| Variable       |
++----------------+
+
+```
+
+
+---
+
+# 3. Byte Order
 
 
 AudioBridge uses:
 
 
-## Discovery
-
-Protocol:
-
 ```
-UDP Broadcast
+BIG_ENDIAN
 ```
 
 
-Purpose:
+Reason:
 
-Find available receivers.
+
+- Network standard
+- Java ByteBuffer default
+- Easy interoperability
 
 
 ---
 
-## Session Communication
-
-
-Protocol:
-
-```
-TCP
-```
-
-
-Purpose:
-
-- Control
-- Audio
-- Heartbeat
-
-
----
-
-# 4. Packet Structure
-
-
-All messages use the same packet format.
-
-
-```
-+----------------+
-| Header         |
-+----------------+
-| Payload        |
-+----------------+
-
-```
-
-
----
-
-# 5. Packet Header
+# 4. Packet Header
 
 
 Header size:
+
 
 ```
 24 bytes
 ```
 
 
-Structure:
-
-
-| Field | Size | Description |
-|-|-|-|
-| Magic | 2 byte | Protocol identifier |
-| Version | 1 byte | Protocol version |
-| Type | 1 byte | Packet type |
-| Sequence | 8 byte | Packet sequence |
-| Timestamp | 8 byte | Microsecond timestamp |
-| Payload Length | 4 byte | Payload size |
-
-
----
-
-# 6. Magic
-
-
-Magic identifies AudioBridge packets.
-
-
-Value:
+Layout:
 
 
 ```
-0xAB55
-```
 
+Offset  Size   Field
 
-Purpose:
+0       2      Magic
 
+2       1      Version
 
-Prevent invalid packet processing.
+3       1      Type
 
+4       8      Sequence
 
----
+12      8      Timestamp
 
-# 7. Version
+20      4      PayloadLength
 
-
-Current:
-
-
-```
-1
-```
-
-
-Future versions may introduce:
-
-
-```
-2
-3
-...
-```
-
-
-Receiver should reject unsupported versions.
-
-
----
-
-# 8. Packet Type
-
-
-Packet type definition:
-
-
-| Value | Name | Description |
-|-|-|-|
-|0x01|DISCOVERY|Device discovery|
-|0x02|HANDSHAKE|Session initialization|
-|0x03|AUDIO|PCM data|
-|0x04|HEARTBEAT|Keep alive|
-|0x05|CONTROL|Command|
-|0x06|DISCONNECT|Close session|
-
-
----
-
-# 9. Discovery Packet
-
-
-## Request
-
-
-Type:
-
-
-```
-DISCOVERY
-```
-
-
-Payload:
-
-
-```
-deviceName
-
-clientVersion
 
 ```
 
 
 ---
 
-## Response
+# 5. Packet Header Java Model
 
 
-Payload:
+```java
+public class PacketHeader {
 
 
-```
-deviceId
-
-deviceName
-
-ip
-
-port
-
-version
-
-```
+    private short magic;
 
 
----
-
-# 10. Handshake Packet
+    private byte version;
 
 
-Purpose:
+    private byte type;
 
 
-Negotiate session parameters.
+    private long sequence;
 
 
-Request:
+    private long timestamp;
 
 
-```
-clientVersion
-
-sampleRate
-
-channels
-
-bitDepth
-
-```
+    private int payloadLength;
 
 
-Response:
-
-
-```
-accepted
-
-serverVersion
-
-capabilities
+}
 
 ```
 
 
 ---
 
-# 11. Audio Packet
+# 6. Packet Interface
 
 
-Audio packet is the most frequent packet.
+All packets implement:
+
+
+```java
+public interface Packet {
+
+
+    PacketHeader header();
+
+
+    byte[] encode();
+
+
+}
+
+```
+
+
+---
+
+# 7. Packet Type Enum
+
+
+```java
+public enum PacketType {
+
+
+    DISCOVERY(0x01),
+
+
+    HANDSHAKE(0x02),
+
+
+    AUDIO(0x03),
+
+
+    HEARTBEAT(0x04),
+
+
+    CONTROL(0x05),
+
+
+    DISCONNECT(0x06);
+
+
+}
+
+```
+
+
+---
+
+# 8. Audio Packet
+
+
+Audio packet carries PCM frames.
 
 
 Structure:
@@ -381,249 +273,434 @@ Header
 
 +
 
-AudioPayload
-
-```
-
-
-Payload:
-
-
-```
-PCM bytes
+PCM Data
 
 ```
 
 
 ---
 
-# 12. Audio Parameters
+# 9. Audio Packet Model
+
+
+```java
+public class AudioPacket {
+
+
+    private PacketHeader header;
+
+
+    private byte[] pcmData;
+
+
+}
+
+```
+
+
+---
+
+# 10. Audio Packet Size
 
 
 Default:
 
 
-| Parameter | Value |
-|-|-|
-| Encoding | PCM |
-| Sample Rate | 48000Hz |
-| Channels | 2 |
-| Bit Depth |16bit |
+Sample rate:
+
+```
+48000Hz
+```
 
 
----
+Channels:
 
-# 13. Audio Packet Example
+```
+2
+```
+
+
+Bit depth:
+
+```
+16bit
+```
 
 
 Frame:
 
 
 ```
-Sequence:
+20ms
+```
 
-10001
+
+Calculation:
 
 
-Timestamp:
+```
+48000
 
-123456789
+*
+
+0.02
+
+=
+
+960 samples
+
+
+960
+
+*
+
+2 channels
+
+*
+
+2 bytes
+
+
+=
+
+3840 bytes
+
+```
 
 
 Payload:
 
-3840 bytes PCM
+
+```
+3840 bytes
+
+```
+
+
+Total packet:
+
+
+```
+24 + 3840
+
+=
+
+3864 bytes
 
 ```
 
 
 ---
 
-# 14. Heartbeat Packet
+# 11. Handshake Packet
 
 
 Purpose:
 
 
-Detect connection status.
+Exchange capability information.
 
 
-Request:
-
-
-```
-HEARTBEAT
-
-```
-
-
-Response:
+Payload:
 
 
 ```
-HEARTBEAT_ACK
+Client Version
+
+Sample Rate
+
+Channels
+
+Bit Depth
+
+Capability Flags
+
+```
+
+
+Java model:
+
+
+```java
+public class HandshakePacket {
+
+
+    private int sampleRate;
+
+
+    private byte channels;
+
+
+    private byte bitDepth;
+
+
+}
 
 ```
 
 
 ---
 
-# 15. Control Packet
+# 12. Heartbeat Packet
 
 
-Control packet handles commands.
+Heartbeat contains:
+
+
+```
+timestamp
+
+```
+
+
+Model:
+
+
+```java
+public class HeartbeatPacket {
+
+
+    private long timestamp;
+
+
+}
+
+```
+
+
+---
+
+# 13. Control Packet
+
+
+Control packet:
 
 
 Commands:
 
 
-|Command|Description|
-|-|-|
-|START|Start playback|
-|STOP|Stop playback|
-|PAUSE|Pause|
-|RESUME|Resume|
+```java
+public enum ControlCommand {
 
 
----
-
-# 16. Disconnect Packet
+    START,
 
 
-Purpose:
+    STOP,
 
 
-Graceful session close.
+    PAUSE,
 
 
-Payload:
+    RESUME
 
 
-```
-reason
+}
 
 ```
 
 
----
-
-# 17. Sequence Number
+Model:
 
 
-Each packet has sequence.
+```java
+public class ControlPacket {
 
 
-Purpose:
+    private ControlCommand command;
 
 
-- Debugging
-- Statistics
-- Detect abnormal order
-
-
-Example:
-
-
-```
-100
-
-101
-
-102
+}
 
 ```
 
 
 ---
 
-# 18. Timestamp
+# 14. Serialization
 
 
-Timestamp generated by sender.
-
-
-Unit:
+All packets support:
 
 
 ```
-microsecond
+Object
+
+↓
+
+ByteBuffer
+
+↓
+
+Byte Array
+
+↓
+
+Network
+
 ```
-
-
-Purpose:
-
-
-- Latency measurement
-- Synchronization
 
 
 ---
 
-# 19. Error Handling
+# 15. Encoder Design
 
 
-Invalid packet:
+Architecture:
+
+
+```
+Packet
+
+↓
+
+PacketEncoder
+
+↓
+
+ByteBuf
+
+↓
+
+TCP
+
+```
+
+
+Netty implementation:
+
+
+```java
+extends MessageToByteEncoder<Packet>
+
+```
+
+
+---
+
+# 16. Decoder Design
+
+
+Architecture:
+
+
+```
+TCP
+
+↓
+
+ByteBuf
+
+↓
+
+PacketDecoder
+
+↓
+
+Packet
+
+```
+
+
+Netty implementation:
+
+
+```java
+extends ByteToMessageDecoder
+
+```
+
+
+---
+
+# 17. Decoder Rules
+
+
+Decoder must:
+
+1. Check Magic
+
+2. Check Version
+
+3. Read Header
+
+4. Wait for complete Payload
+
+5. Create Packet
+
+
+---
+
+# 18. Maximum Packet Size
+
+
+Maximum:
+
+
+```
+64KB
+```
+
+
+Reason:
+
+
+Prevent abnormal memory allocation.
+
+
+---
+
+# 19. Unknown Packet Handling
+
+
+Unknown type:
 
 
 Action:
 
 
 ```
-Discard
+Ignore packet
 
-+
+Log warning
 
-Log
-
-```
-
-
-Unsupported version:
-
-
-```
-Close connection
+Continue session
 
 ```
 
 
 ---
 
-# 20. Extension Strategy
+# 20. Packet Validation
 
 
-Future packet types:
+Validation:
 
 
-```
-0x07 CODEC_NEGOTIATION
-
-0x08 DEVICE_SYNC
-
-0x09 MULTI_CHANNEL
-
-```
-
-
-Receiver must ignore unknown packet types safely.
+|Check|Action|
+|-|-|
+|Magic invalid|Drop|
+|Version invalid|Close|
+|Length invalid|Drop|
+|Unknown type|Ignore|
 
 
 ---
 
-# 21. Security
+# 21. Future Extension
 
 
-Version 1.0:
-
-LAN trusted environment.
+Reserved:
 
 
-Future:
+```
+0x10 - CODEC
 
+0x11 - SYNC
 
-- TLS
-- Authentication
-- Encryption
+0x12 - DEVICE_GROUP
+
+```
 
 
 ---
@@ -631,7 +708,7 @@ Future:
 # End
 
 
-This document defines AudioBridge Protocol v1.0.
+This document defines the binary packet structure of AudioBridge Protocol v1.0.
 ````
 
 ---
@@ -640,91 +717,84 @@ This document defines AudioBridge Protocol v1.0.
 
 创建：
 
-```
-docs/03-protocol/01-ProtocolSpecification.md
+```text
+docs/03-protocol/02-PacketStructure.md
 ```
 
 检查：
 
-* [ ] Packet Header 定义完成
-* [ ] Packet Type 完成
-* [ ] Audio Packet 完成
-* [ ] Handshake 完成
-* [ ] 后续 Java 类可以直接映射
+* [ ] Header 24 bytes
+* [ ] 字节布局明确
+* [ ] Java模型明确
+* [ ] Netty Codec方向明确
+* [ ] Audio Packet大小明确
 
 提交：
 
 ```bash
 git add .
 
-git commit -m "docs(protocol): add protocol specification v1"
+git commit -m "docs(protocol): add packet structure design"
 
 git push origin develop
 ```
 
 ---
 
-# 下一阶段 D-0011
+# 下一阶段 D-0012
 
 下一篇：
 
+```text
+docs/03-protocol/03-SerializationDesign.md
 ```
-docs/03-protocol/02-PacketStructure.md
-```
 
-这一篇会更加贴近代码。
+会进一步定义：
 
-会定义：
+## 二进制序列化规范
 
-## Java对象模型
+包括：
 
-例如：
+### PacketEncoder
 
 ```java
-public class PacketHeader {
+Packet
+ ↓
+ByteBuffer
+ ↓
+Network Bytes
+```
 
-    private short magic;
+### PacketDecoder
 
-    private byte version;
-
-    private PacketType type;
-
-    private long sequence;
-
-    private long timestamp;
-
-    private int payloadLength;
-
-}
+```java
+Network Bytes
+ ↓
+ByteBuffer
+ ↓
+Packet
 ```
 
 以及：
 
-```java
-public class AudioPacket {
+* ByteBuffer使用规范
+* Netty ByteBuf设计
+* 粘包拆包处理
+* 半包处理
+* CRC校验（是否加入）
+* 性能优化
 
-    private PacketHeader header;
+完成 D-0012 后，我们就可以正式创建：
 
-    private byte[] pcmData;
-
-}
+```text
+protocol/
+└── src/main/java/io/audiobridge/protocol
+    ├── codec
+    ├── packet
+    ├── model
+    └── serializer
 ```
 
-还会设计：
-
-* ByteBuffer 序列化
-* Netty Codec
-* Encoder
-* Decoder
-* 大小端
-* 二进制布局
-
-完成后，我们就可以真正开始写：
-
-```
-protocol/src/main/java
-```
-
-里的代码。
+然后开始写第一批 Java 代码。
 
 继续推进。
