@@ -1,48 +1,60 @@
 很好，我们继续。
 
-目前 AudioBridge 已经进入 **协议设计阶段**。
+目前 AudioBridge 已经进入 **协议工程化阶段**。
 
-当前完成：
+前面的文档解决了：
 
-| Deliverable | 内容                     | 状态 |
-| ----------- | ---------------------- | -- |
-| D-0001      | Project Vision         | ✅  |
-| D-0002      | SRS                    | ✅  |
-| D-0003      | System Architecture    | ✅  |
-| D-0004      | Gradle Skeleton        | ✅  |
-| D-0005      | Thread Model           | ✅  |
-| D-0006      | Network Architecture   | ✅  |
-| D-0007      | Audio Pipeline         | ✅  |
-| D-0008      | State Machine          | ✅  |
-| D-0009      | Sequence Diagram       | ✅  |
-| D-0010      | Protocol Specification | ✅  |
+> "我们传什么"
 
-现在进入：
+这一篇解决：
 
-# D-0011 Protocol Packet Structure Design
+> "这些数据如何稳定、高性能地在 Java / Netty 中转换成二进制流"
 
-这一篇开始直接影响代码。
+这一步非常重要，因为 TCP 是字节流：
 
-完成后，我们可以创建：
+```
+发送方:
 
-```text
-protocol/src/main/java/io/audiobridge/protocol/
+Packet对象
+
+↓
+
+Encoder
+
+↓
+
+byte[]
+
+↓
+
+TCP
+
+
+接收方:
+
+TCP byte[]
+
+↓
+
+Decoder
+
+↓
+
+Packet对象
+
 ```
 
-并实现：
+如果序列化设计不好，会出现：
 
-```java
-Packet
-PacketHeader
-AudioPacket
-HeartbeatPacket
-HandshakePacket
-ControlPacket
-```
+* TCP 粘包
+* TCP 半包
+* PCM 数据错位
+* 长时间运行内存增长
+* Decoder 阻塞
 
 ---
 
-# 📦 Deliverable D-0011
+# 📦 Deliverable D-0012
 
 ## Milestone
 
@@ -55,7 +67,7 @@ M3 - Protocol Design
 创建：
 
 ```text
-docs/03-protocol/02-PacketStructure.md
+docs/03-protocol/03-SerializationDesign.md
 ```
 
 ---
@@ -63,7 +75,7 @@ docs/03-protocol/02-PacketStructure.md
 ## Commit Message
 
 ```bash
-docs(protocol): add packet structure design
+docs(protocol): add serialization design
 ```
 
 ---
@@ -71,7 +83,7 @@ docs(protocol): add packet structure design
 # 📄 文档内容（可直接复制）
 
 ````markdown
-# AudioBridge Packet Structure Design
+# AudioBridge Serialization Design
 
 > Version: v1.0  
 > Status: Draft  
@@ -80,627 +92,642 @@ docs(protocol): add packet structure design
 
 # 1. Overview
 
-This document defines the binary packet structure used by AudioBridge.
 
-The protocol is designed for:
+This document defines the serialization and deserialization mechanism of AudioBridge Protocol.
+
+
+The serialization layer is responsible for converting:
+
+
+```
+Packet Object
+
+        |
+
+        v
+
+Binary Data
+
+        |
+
+        v
+
+Network Transport
+
+```
+
+
+and reverse:
+
+
+```
+Network Bytes
+
+        |
+
+        v
+
+Packet Object
+
+```
+
+
+---
+
+# 2. Design Goals
+
+
+The serialization layer must provide:
+
 
 - High performance
-- Low overhead
-- Easy serialization
+- Zero ambiguity
+- Streaming support
+- Partial packet handling
 - Netty compatibility
 
 
-All communication packets follow a unified structure.
+---
+
+# 3. Serialization Architecture
+
+
+```mermaid
+flowchart LR
+
+
+A[Packet Object]
+
+-->
+
+B[Packet Encoder]
+
+-->
+
+C[ByteBuf]
+
+-->
+
+D[TCP Channel]
+
+
+D
+
+-->
+
+E[Packet Decoder]
+
+-->
+
+F[Packet Object]
+
+```
+
+---
+
+# 4. Serialization Format
+
+
+AudioBridge uses binary serialization.
+
+
+Not used:
+
+
+- JSON
+- XML
+- Text protocol
+
+
+Reason:
+
+
+Audio streaming requires:
+
+- Low overhead
+- Low CPU usage
+- Predictable size
 
 
 ---
 
-# 2. Binary Layout
+# 5. Encoder Design
 
 
-Every packet:
+## Responsibility
+
+
+PacketEncoder converts:
 
 
 ```
-+----------------+
-| Packet Header  |
-| 24 bytes       |
-+----------------+
-| Payload        |
-| Variable       |
-+----------------+
+Packet
+
+↓
+
+ByteBuf
 
 ```
 
 
 ---
 
-# 3. Byte Order
+## Netty Implementation
+
+
+```java
+public class PacketEncoder
+        extends MessageToByteEncoder<Packet> {
+
+
+    @Override
+    protected void encode(
+            ChannelHandlerContext ctx,
+            Packet packet,
+            ByteBuf out) {
+
+
+    }
+
+
+}
+
+```
+
+
+---
+
+# 6. Encoder Process
+
+
+Steps:
+
+
+```
+1. Write Magic
+
+2. Write Version
+
+3. Write Type
+
+4. Write Sequence
+
+5. Write Timestamp
+
+6. Write Payload Length
+
+7. Write Payload
+
+```
+
+
+---
+
+# 7. Decoder Design
+
+
+## Responsibility
+
+
+Convert:
+
+
+```
+ByteBuf
+
+↓
+
+Packet
+
+```
+
+
+---
+
+## Netty Implementation
+
+
+```java
+public class PacketDecoder
+        extends ByteToMessageDecoder {
+
+
+}
+
+```
+
+
+---
+
+# 8. TCP Stream Problem
+
+
+TCP does not preserve message boundaries.
+
+
+Example:
+
+
+Sender:
+
+
+```
+Packet A
+
+Packet B
+
+```
+
+
+Receiver may get:
+
+
+```
+A+B
+
+
+```
+
+or:
+
+
+```
+A part
+
+B part
+
+```
+
+
+Therefore decoder must handle:
+
+
+- Sticky packet
+- Half packet
+
+
+---
+
+# 9. Decoder Strategy
 
 
 AudioBridge uses:
 
 
 ```
+Length Field Based Decoder
+
+```
+
+
+Process:
+
+
+```
+Read Header
+
+↓
+
+Get Payload Length
+
+↓
+
+Wait Until Complete
+
+↓
+
+Decode Packet
+
+
+```
+
+
+---
+
+# 10. Frame Decoder
+
+
+Netty:
+
+
+```java
+LengthFieldBasedFrameDecoder
+
+```
+
+
+Configuration:
+
+
+```java
+maxFrameLength:
+
+65536
+
+
+lengthFieldOffset:
+
+20
+
+
+lengthFieldLength:
+
+4
+
+```
+
+
+---
+
+# 11. Packet Decoding Flow
+
+
+```mermaid
+flowchart TD
+
+
+A[TCP Bytes]
+
+
+-->
+
+B[Read Header]
+
+
+-->
+
+C[Validate Magic]
+
+
+-->
+
+D[Read Payload Length]
+
+
+-->
+
+E[Wait Complete]
+
+
+-->
+
+F[Decode Payload]
+
+
+-->
+
+G[Create Packet]
+
+
+```
+
+---
+
+# 12. ByteBuffer Rules
+
+
+All numeric values:
+
+
+```
 BIG_ENDIAN
-```
-
-
-Reason:
-
-
-- Network standard
-- Java ByteBuffer default
-- Easy interoperability
-
-
----
-
-# 4. Packet Header
-
-
-Header size:
-
-
-```
-24 bytes
-```
-
-
-Layout:
-
-
-```
-
-Offset  Size   Field
-
-0       2      Magic
-
-2       1      Version
-
-3       1      Type
-
-4       8      Sequence
-
-12      8      Timestamp
-
-20      4      PayloadLength
-
 
 ```
 
 
----
-
-# 5. Packet Header Java Model
+Example:
 
 
 ```java
-public class PacketHeader {
-
-
-    private short magic;
-
-
-    private byte version;
-
-
-    private byte type;
-
-
-    private long sequence;
-
-
-    private long timestamp;
-
-
-    private int payloadLength;
-
-
-}
+buffer.order(
+ByteOrder.BIG_ENDIAN
+);
 
 ```
 
 
 ---
 
-# 6. Packet Interface
+# 13. Payload Serialization
 
 
-All packets implement:
+Different packets have different payload formats.
 
 
-```java
-public interface Packet {
+Example:
 
 
-    PacketHeader header();
+## Audio Packet
 
 
-    byte[] encode();
+```
+PCM bytes
+
+```
 
 
-}
+No additional encoding.
+
+
+---
+
+## Heartbeat
+
+
+```
+timestamp(long)
 
 ```
 
 
 ---
 
-# 7. Packet Type Enum
+## Control
 
 
-```java
-public enum PacketType {
-
-
-    DISCOVERY(0x01),
-
-
-    HANDSHAKE(0x02),
-
-
-    AUDIO(0x03),
-
-
-    HEARTBEAT(0x04),
-
-
-    CONTROL(0x05),
-
-
-    DISCONNECT(0x06);
-
-
-}
+```
+command(byte)
 
 ```
 
 
 ---
 
-# 8. Audio Packet
+# 14. Audio Packet Optimization
 
 
-Audio packet carries PCM frames.
+Audio packets are high frequency.
 
 
-Structure:
+Requirements:
 
 
-```
-Header
-
-+
-
-PCM Data
-
-```
+- Avoid object creation
+- Avoid copy
+- Direct buffer preferred
 
 
----
-
-# 9. Audio Packet Model
-
-
-```java
-public class AudioPacket {
-
-
-    private PacketHeader header;
-
-
-    private byte[] pcmData;
-
-
-}
-
-```
-
-
----
-
-# 10. Audio Packet Size
-
-
-Default:
-
-
-Sample rate:
-
-```
-48000Hz
-```
-
-
-Channels:
-
-```
-2
-```
-
-
-Bit depth:
-
-```
-16bit
-```
-
-
-Frame:
+Future:
 
 
 ```
-20ms
-```
-
-
-Calculation:
-
-
-```
-48000
-
-*
-
-0.02
-
-=
-
-960 samples
-
-
-960
-
-*
-
-2 channels
-
-*
-
-2 bytes
-
-
-=
-
-3840 bytes
-
-```
-
-
-Payload:
-
-
-```
-3840 bytes
-
-```
-
-
-Total packet:
-
-
-```
-24 + 3840
-
-=
-
-3864 bytes
-
-```
-
-
----
-
-# 11. Handshake Packet
-
-
-Purpose:
-
-
-Exchange capability information.
-
-
-Payload:
-
-
-```
-Client Version
-
-Sample Rate
-
-Channels
-
-Bit Depth
-
-Capability Flags
-
-```
-
-
-Java model:
-
-
-```java
-public class HandshakePacket {
-
-
-    private int sampleRate;
-
-
-    private byte channels;
-
-
-    private byte bitDepth;
-
-
-}
-
-```
-
-
----
-
-# 12. Heartbeat Packet
-
-
-Heartbeat contains:
-
-
-```
-timestamp
-
-```
-
-
-Model:
-
-
-```java
-public class HeartbeatPacket {
-
-
-    private long timestamp;
-
-
-}
-
-```
-
-
----
-
-# 13. Control Packet
-
-
-Control packet:
-
-
-Commands:
-
-
-```java
-public enum ControlCommand {
-
-
-    START,
-
-
-    STOP,
-
-
-    PAUSE,
-
-
-    RESUME
-
-
-}
-
-```
-
-
-Model:
-
-
-```java
-public class ControlPacket {
-
-
-    private ControlCommand command;
-
-
-}
-
-```
-
-
----
-
-# 14. Serialization
-
-
-All packets support:
-
-
-```
-Object
+Netty ByteBuf
 
 ↓
 
-ByteBuffer
-
-↓
-
-Byte Array
-
-↓
-
-Network
+Direct Memory
 
 ```
 
 
 ---
 
-# 15. Encoder Design
+# 15. Memory Management
 
 
-Architecture:
+Rules:
 
+
+## Encoder
+
+
+Must release:
 
 ```
-Packet
-
-↓
-
-PacketEncoder
-
-↓
-
-ByteBuf
-
-↓
-
-TCP
+temporary buffer
 
 ```
 
 
-Netty implementation:
+## Decoder
 
 
-```java
-extends MessageToByteEncoder<Packet>
+Must avoid:
+
+```
+large allocation
 
 ```
 
 
 ---
 
-# 16. Decoder Design
+# 16. Validation
 
 
-Architecture:
+Decoder validates:
 
 
-```
-TCP
-
-↓
-
-ByteBuf
-
-↓
-
-PacketDecoder
-
-↓
-
-Packet
-
-```
-
-
-Netty implementation:
-
-
-```java
-extends ByteToMessageDecoder
-
-```
-
-
----
-
-# 17. Decoder Rules
-
-
-Decoder must:
-
-1. Check Magic
-
-2. Check Version
-
-3. Read Header
-
-4. Wait for complete Payload
-
-5. Create Packet
-
-
----
-
-# 18. Maximum Packet Size
-
-
-Maximum:
-
-
-```
-64KB
-```
-
-
-Reason:
-
-
-Prevent abnormal memory allocation.
-
-
----
-
-# 19. Unknown Packet Handling
-
-
-Unknown type:
-
-
-Action:
-
-
-```
-Ignore packet
-
-Log warning
-
-Continue session
-
-```
-
-
----
-
-# 20. Packet Validation
-
-
-Validation:
-
-
-|Check|Action|
+| Field | Check |
 |-|-|
-|Magic invalid|Drop|
-|Version invalid|Close|
-|Length invalid|Drop|
-|Unknown type|Ignore|
+| Magic | Must match |
+| Version | Supported |
+| Type | Known |
+| Length | Valid |
 
 
 ---
 
-# 21. Future Extension
+# 17. Error Handling
 
 
-Reserved:
+Invalid packet:
 
 
 ```
-0x10 - CODEC
+Drop packet
 
-0x11 - SYNC
+Log
 
-0x12 - DEVICE_GROUP
+Continue connection
 
 ```
+
+
+Fatal protocol error:
+
+
+```
+Close channel
+
+```
+
+
+---
+
+# 18. Performance Requirements
+
+
+Target:
+
+
+| Item | Requirement |
+|-|-|
+| Encode latency | <1ms |
+| Decode latency | <1ms |
+| Memory allocation | Minimal |
+| Packet loss | 0 |
+
+
+---
+
+# 19. Testing Strategy
+
+
+Serialization tests:
+
+
+```
+Packet
+
+↓
+
+Encode
+
+↓
+
+Decode
+
+↓
+
+Compare
+
+```
+
+
+Example:
+
+
+```
+AudioPacket
+
+↓
+
+Bytes
+
+↓
+
+AudioPacket
+
+
+equals
+
+```
+
+
+---
+
+# 20. Future Extension
+
+
+Possible improvements:
+
+
+- Compression
+- Encryption
+- CRC32
+- Zero-copy transfer
+- UDP frame protocol
 
 
 ---
@@ -708,7 +735,7 @@ Reserved:
 # End
 
 
-This document defines the binary packet structure of AudioBridge Protocol v1.0.
+This document defines AudioBridge serialization architecture.
 ````
 
 ---
@@ -718,83 +745,84 @@ This document defines the binary packet structure of AudioBridge Protocol v1.0.
 创建：
 
 ```text
-docs/03-protocol/02-PacketStructure.md
+docs/03-protocol/03-SerializationDesign.md
 ```
 
 检查：
 
-* [ ] Header 24 bytes
-* [ ] 字节布局明确
-* [ ] Java模型明确
-* [ ] Netty Codec方向明确
-* [ ] Audio Packet大小明确
+* [ ] Encoder流程明确
+* [ ] Decoder流程明确
+* [ ] TCP粘包解决方案明确
+* [ ] Netty实现方向明确
+* [ ] Audio高频优化明确
 
 提交：
 
 ```bash
 git add .
 
-git commit -m "docs(protocol): add packet structure design"
+git commit -m "docs(protocol): add serialization design"
 
 git push origin develop
 ```
 
 ---
 
-# 下一阶段 D-0012
+# 下一阶段 D-0013
 
 下一篇：
 
 ```text
-docs/03-protocol/03-SerializationDesign.md
+docs/03-protocol/04-ProtocolMessageDefinition.md
 ```
 
-会进一步定义：
+这一篇会定义所有消息的**正式结构**。
 
-## 二进制序列化规范
+类似 RFC：
 
-包括：
+例如：
 
-### PacketEncoder
-
-```java
-Packet
- ↓
-ByteBuffer
- ↓
-Network Bytes
-```
-
-### PacketDecoder
-
-```java
-Network Bytes
- ↓
-ByteBuffer
- ↓
-Packet
-```
-
-以及：
-
-* ByteBuffer使用规范
-* Netty ByteBuf设计
-* 粘包拆包处理
-* 半包处理
-* CRC校验（是否加入）
-* 性能优化
-
-完成 D-0012 后，我们就可以正式创建：
+## AudioPacket
 
 ```text
-protocol/
-└── src/main/java/io/audiobridge/protocol
-    ├── codec
-    ├── packet
-    ├── model
-    └── serializer
+Header
+
+Payload:
+
++----------------+
+| sampleRate     |
++----------------+
+| channels       |
++----------------+
+| pcmLength      |
++----------------+
+| pcmData        |
++----------------+
 ```
 
-然后开始写第一批 Java 代码。
+## HandshakePacket
+
+```text
+Client:
+
+version
+audioFormat
+capabilities
+
+
+Server:
+
+accepted
+serverVersion
+features
+```
+
+并最终映射到：
+
+```text
+protocol/src/main/java/io/audiobridge/protocol/message
+```
+
+下一篇完成后，我们就可以开始真正创建 protocol 模块代码。
 
 继续推进。
