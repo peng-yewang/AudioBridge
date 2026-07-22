@@ -1,86 +1,42 @@
-很好，我们进入真正的开发阶段。
+很好，我们继续。
 
-到目前为止，我们完成的是：
-
-# M1-M3 设计阶段 ✅
-
-```
-产品定义
-    ↓
-需求分析
-    ↓
-系统架构
-    ↓
-协议设计
-```
-
-现在进入：
+目前 AudioBridge 已经进入：
 
 # M4 - Implementation Design（实现设计阶段）
 
-这一阶段开始指导真正代码落地。
+当前完成：
 
----
+| Deliverable | 内容                          | 状态 |
+| ----------- | --------------------------- | -- |
+| D-0014      | Desktop Architecture Design | ✅  |
 
-# 当前目标
+现在开始细化 Desktop 模块。
 
-先实现：
+这一篇非常重要，因为它会决定后续 Java 代码目录结构。
 
-## Desktop Receiver（Windows端）
+我们之前确定：
 
-原因：
-
-AudioBridge 的核心难点在 PC：
-
-* Netty 接收
-* PCM 缓冲
-* WASAPI播放
-* JavaFX管理
-* 状态控制
-
-Android 端相对简单：
+技术栈：
 
 ```text
-AudioRecord
-    |
-PCM
-    |
-Netty Client
-    |
-发送
+Java 21
++
+JavaFX
++
+Netty
++
+JNA
++
+WASAPI
 ```
 
-所以先把 Windows 播放链路打通。
+现在要把它拆成真正的软件模块。
 
 ---
 
-# M4 开发路线
+# 📦 Deliverable D-0015
 
-整体计划：
-
-```
-M4.1 Desktop Architecture
-        ↓
-M4.2 Desktop Module Design
-        ↓
-M4.3 Netty Server Implementation
-        ↓
-M4.4 Protocol Module Implementation
-        ↓
-M4.5 Audio Buffer Implementation
-        ↓
-M4.6 WASAPI Integration
-        ↓
-M4.7 JavaFX UI
-```
-
----
-
-今天开始：
-
-# 📦 Deliverable D-0014
-
-# Desktop Architecture Design
+# Desktop Module Design
 
 ---
 
@@ -88,18 +44,18 @@ M4.7 JavaFX UI
 
 路径：
 
-```
-docs/04-desktop/01-DesktopArchitecture.md
+```text
+docs/04-desktop/02-DesktopModuleDesign.md
 ```
 
 ---
 
-## Commit
+## Commit Message
 
 ```bash
 git add .
 
-git commit -m "docs(desktop): add desktop architecture design"
+git commit -m "docs(desktop): add desktop module design"
 
 git push origin develop
 ```
@@ -111,7 +67,7 @@ git push origin develop
 直接复制：
 
 ````markdown
-# AudioBridge Desktop Architecture Design
+# AudioBridge Desktop Module Design
 
 > Version: v1.0  
 > Platform: Windows  
@@ -121,59 +77,23 @@ git push origin develop
 # 1. Overview
 
 
-Desktop application is responsible for:
+This document defines the internal module structure of AudioBridge Desktop application.
 
 
-- Accepting Android connection
-- Receiving audio packets
-- Managing audio buffer
-- Rendering PCM audio
-- Providing user interface
+Desktop responsibilities:
 
 
-Architecture:
-
-
-```
-
-Android
-
-    |
-
-    |
-
- TCP
-
-    |
-
-    v
-
-
-Desktop Receiver
-
-
-```
+- Accept audio connection
+- Receive PCM stream
+- Buffer audio
+- Render audio
+- Manage devices
+- Provide UI
 
 
 ---
 
-# 2. Technology Stack
-
-
-|Component|Technology|
-|-|-|
-|Language|Java 21|
-|UI|JavaFX|
-|Network|Netty|
-|Audio API|WASAPI|
-|Native Bridge|JNA|
-|Build|Gradle|
-|Logging|SLF4J + Logback|
-
-
----
-
-# 3. Desktop Module Architecture
+# 2. Module Architecture
 
 
 ```
@@ -185,6 +105,8 @@ desktop-app
 ├── ui
 
 ├── network
+
+├── protocol
 
 ├── session
 
@@ -202,66 +124,49 @@ desktop-app
 
 ---
 
-# 4. Package Structure
+# 3. Application Module
+
+
+Package:
 
 
 ```
-io.audiobridge.desktop
-
-
-├── application
-
-│
-├── ui
-
-│
-├── network
-
-│
-├── session
-
-│
-├── audio
-
-│
-├── native
-
-│
-└── config
-
+io.audiobridge.desktop.application
 
 ```
-
-
----
-
-# 5. Application Layer
 
 
 Responsibility:
 
 
-- Application startup
-- Dependency initialization
-- Lifecycle management
+Application lifecycle.
 
 
-Main class:
+Classes:
 
 
-```java
-public class AudioBridgeApplication
-        extends Application {
+```
+AudioBridgeApplication
 
+ApplicationContext
 
-}
+ShutdownManager
 
 ```
 
 
 ---
 
-# 6. UI Layer
+# 4. UI Module
+
+
+Package:
+
+
+```
+io.audiobridge.desktop.ui
+
+```
 
 
 Technology:
@@ -273,39 +178,75 @@ JavaFX
 Responsibilities:
 
 
-- Connection status
-- Audio device selection
-- Volume control
+- Display status
+- User operations
 - Settings
 
 
-Components:
+Structure:
 
 
 ```
-MainWindow
+ui
 
-Controller
 
-ViewModel
+├── controller
+
+├── view
+
+├── model
+
+└── service
+
 
 ```
 
 
 ---
 
-# 7. Network Layer
+# 5. Network Module
 
 
-Based on Netty.
+Package:
+
+
+```
+io.audiobridge.desktop.network
+
+```
+
+
+Based on:
+
+
+```
+Netty
+
+```
 
 
 Responsibilities:
 
 
 - TCP Server
-- Packet decode
-- Session management
+- Connection accept
+- Packet transmission
+
+
+Classes:
+
+
+```
+AudioServer
+
+
+ChannelInitializer
+
+
+NetworkHandler
+
+
+```
 
 
 Architecture:
@@ -313,17 +254,20 @@ Architecture:
 
 ```
 
-Netty Server
+TCP Connection
 
-      |
 
-Channel Pipeline
+↓
 
-      |
+Netty Pipeline
+
+
+↓
 
 Packet Decoder
 
-      |
+
+↓
 
 Session Manager
 
@@ -333,15 +277,65 @@ Session Manager
 
 ---
 
-# 8. Session Layer
+# 6. Protocol Module
 
 
-Responsible for:
+Package:
 
 
-- Connection lifecycle
-- Authentication
-- State management
+```
+io.audiobridge.protocol
+
+```
+
+
+Shared module.
+
+
+Responsibilities:
+
+
+- Packet definition
+- Encoder
+- Decoder
+
+
+Classes:
+
+
+```
+Packet
+
+PacketHeader
+
+AudioPacket
+
+HeartbeatPacket
+
+ControlPacket
+
+
+```
+
+
+---
+
+# 7. Session Module
+
+
+Package:
+
+
+```
+io.audiobridge.desktop.session
+
+```
+
+
+Responsibility:
+
+
+Manage connection lifecycle.
 
 
 Main class:
@@ -353,31 +347,79 @@ SessionManager
 ```
 
 
+Responsibilities:
+
+
+- Create session
+- Maintain state
+- Handle disconnect
+- Notify UI
+
+
 ---
 
-# 9. Audio Layer
+# 8. Session Structure
+
+
+```
+
+Session
+
+
+|
+
+├── SessionId
+
+├── Channel
+
+├── State
+
+├── AudioContext
+
+
+```
+
+
+---
+
+# 9. Audio Module
+
+
+Package:
+
+
+```
+io.audiobridge.desktop.audio
+
+```
+
+
+Core module.
 
 
 Responsibilities:
 
 
 - PCM buffering
-- Audio rendering
-- Device management
+- Audio scheduling
+- Rendering
 
 
-Components:
+Structure:
 
 
 ```
 
-AudioBuffer
+audio
 
 
-AudioRenderer
+├── buffer
 
+├── renderer
 
-AudioDeviceManager
+├── device
+
+└── pipeline
 
 
 ```
@@ -385,31 +427,186 @@ AudioDeviceManager
 
 ---
 
-# 10. Native Layer
+# 10. Audio Buffer
+
+
+Package:
+
+
+```
+audio.buffer
+
+```
+
+
+Classes:
+
+
+```
+RingBuffer
+
+JitterBuffer
+
+BufferManager
+
+
+```
+
+
+Responsibilities:
+
+
+```
+Network Thread
+
+        |
+
+        v
+
+
+Buffer
+
+
+        |
+
+        v
+
+
+Audio Thread
+
+```
+
+
+---
+
+# 11. Audio Renderer
+
+
+Package:
+
+
+```
+audio.renderer
+
+```
+
+
+Interface:
+
+
+```java
+public interface AudioRenderer {
+
+
+    void start();
+
+
+    void write(byte[] data);
+
+
+    void stop();
+
+
+}
+
+```
+
+
+Implementation:
+
+
+```
+WasapiRenderer
+
+```
+
+
+---
+
+# 12. Native Module
+
+
+Package:
+
+
+```
+io.audiobridge.desktop.native
+
+```
 
 
 Technology:
 
 
+```
 JNA
 
+```
 
-Bridge:
+
+Responsibilities:
+
+
+- WASAPI binding
+- Windows API call
+
+
+Structure:
+
+
+```
+
+native
+
+
+├── wasapi
+
+├── win32
+
+└── binding
+
+
+```
+
+
+---
+
+# 13. WASAPI Module
+
+
+Classes:
+
+
+```
+WasapiClient
+
+WasapiDevice
+
+WasapiBuffer
+
+
+```
+
+
+Architecture:
 
 
 ```
 
 Java
 
- |
+
+↓
 
 JNA
 
- |
 
-Windows API
+↓
 
- |
+COM Interface
+
+
+↓
 
 WASAPI
 
@@ -419,40 +616,34 @@ WASAPI
 
 ---
 
-# 11. Audio Rendering Architecture
+# 14. Configuration Module
+
+
+Package:
 
 
 ```
+config
 
-Audio Packet
-
-        |
-
-        v
+```
 
 
-Ring Buffer
-
-        |
-
-        v
+Responsibilities:
 
 
-Audio Renderer
-
-        |
-
-        v
+- Load settings
+- Save preferences
 
 
-WASAPI
-
-        |
-
-        v
+Classes:
 
 
-Speaker
+```
+ApplicationConfig
+
+AudioConfig
+
+NetworkConfig
 
 
 ```
@@ -460,160 +651,121 @@ Speaker
 
 ---
 
-# 12. Thread Model
+# 15. Common Module
 
 
-Threads:
+Package:
 
 
 ```
-JavaFX Thread
-
-
-Netty EventLoop
-
-
-Audio Render Thread
-
-
-Heartbeat Thread
-
+common
 
 ```
 
 
----
+Contains:
 
-# 13. Startup Flow
 
-
-```
-
-Application Start
-
-
-↓
-
-Load Configuration
-
-
-↓
-
-Initialize Network
-
-
-↓
-
-Initialize Audio
-
-
-↓
-
-Start JavaFX
-
-
-↓
-
-Ready
-
-
-```
-
-
----
-
-# 14. Shutdown Flow
-
-
-```
-
-Close UI
-
-
-↓
-
-Stop Streaming
-
-
-↓
-
-Release WASAPI
-
-
-↓
-
-Close Netty
-
-
-↓
-
-Exit
-
-
-```
-
-
----
-
-# 15. Error Handling
-
-
-Network error:
-
-
-```
-Reconnect
-
-```
-
-
-Audio error:
-
-
-```
-Restart Renderer
-
-```
-
-
-Native error:
-
-
-```
-Fallback Device
-
-```
-
-
----
-
-# 16. Configuration
-
-
-File:
-
-
-```
-application.yml
-
-```
+- Utils
+- Constants
+- Exceptions
 
 
 Example:
 
 
-```yaml
-server:
-  port: 28766
+```
+AudioConstants
+
+NetworkConstants
+
+```
 
 
-audio:
-  sampleRate: 48000
-  channels: 2
+---
+
+# 16. Dependency Direction
 
 
-buffer:
-  size: 100
+Rules:
+
+
+```
+
+ui
+
+
+ ↓
+
+
+application
+
+
+ ↓
+
+
+session
+
+
+ ↓
+
+
+network
+
+
+ ↓
+
+
+protocol
+
+
+
+audio
+
+
+ ↓
+
+
+native
+
+
+```
+
+
+Important:
+
+
+Network must not directly call WASAPI.
+
+
+---
+
+# 17. Runtime Flow
+
+
+```
+
+Netty
+
+↓
+
+SessionManager
+
+↓
+
+AudioPipeline
+
+↓
+
+RingBuffer
+
+↓
+
+Renderer
+
+↓
+
+WASAPI
 
 
 ```
@@ -621,16 +773,66 @@ buffer:
 
 ---
 
-# 17. Future Extension
+# 18. Thread Ownership
 
 
-Support:
+|Module|Thread|
+|-|-|
+|UI|JavaFX Thread|
+|Network|Netty Thread|
+|Session|Event Thread|
+|Audio|Render Thread|
+|Native|Audio Thread|
 
 
-- macOS CoreAudio
-- Linux PipeWire
-- Opus codec
-- Multiple devices
+---
+
+# 19. Exception Handling
+
+
+Each module owns exceptions.
+
+
+Example:
+
+
+```
+NetworkException
+
+AudioException
+
+NativeException
+
+```
+
+
+Upper layer decides recovery.
+
+
+---
+
+# 20. Testing Strategy
+
+
+Unit Test:
+
+
+- Packet handling
+- Buffer
+- State machine
+
+
+Integration Test:
+
+
+- TCP connection
+- Audio playback
+
+
+Native Test:
+
+
+- WASAPI initialization
 
 
 ---
@@ -638,84 +840,96 @@ Support:
 # End
 
 
-This document defines the Desktop application architecture.
+This document defines the Desktop module design.
 ````
 
 ---
 
-# 完成后你的目录应该增加：
+# ✅ 验收
 
+创建：
+
+```text
+docs/04-desktop/02-DesktopModuleDesign.md
 ```
-docs
 
-├── 02-architecture
+检查：
 
-├── 03-protocol
+* [ ] 模块边界明确
+* [ ] 依赖方向明确
+* [ ] Java包结构确定
+* [ ] WASAPI位置确定
 
-└── 04-desktop
+提交：
 
-    └── 01-DesktopArchitecture.md
+```bash
+git add .
 
+git commit -m "docs(desktop): add desktop module design"
+
+git push origin develop
 ```
 
 ---
 
-# 下一步 D-0015
+# 下一阶段 D-0016
 
-下一篇：
+下一篇开始进入**代码级设计**：
 
-```
-docs/04-desktop/02-DesktopModuleDesign.md
-```
-
-会详细设计：
-
-## desktop-app 模块内部
-
-包括：
+文件：
 
 ```text
-application
-    |
-    |
-session
-    |
-    |
-network
-    |
-    |
-audio
-    |
-    |
-native
+docs/04-desktop/03-DesktopClassDesign.md
 ```
 
-并开始确定：
+会定义：
 
-Java 类：
+## 核心 Java 类
+
+例如：
 
 ```java
 AudioBridgeApplication
 
-SessionManager
+ApplicationContext
+
 
 AudioServer
+
+SessionManager
+
+AudioSession
+
 
 AudioPipeline
 
 RingBuffer
 
+JitterBuffer
+
+
+AudioRenderer
+
 WasapiRenderer
 
-DeviceManager
+
+WasapiClient
+
 ```
 
-完成后，我们就可以开始创建第一个 Java 类。
+并确定：
 
----
+* 类职责
+* 方法签名
+* 依赖关系
+* 生命周期
 
-你完成 D-0014 后告诉我：
+完成 D-0016 后，我们就可以开始真正创建：
 
-> 完成，继续 D-0015
+```text
+desktop-app/src/main/java
+```
 
-我们继续。
+里的第一批代码。
+
+继续推进。
