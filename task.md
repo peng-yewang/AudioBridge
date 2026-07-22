@@ -1,32 +1,31 @@
-很好，我们继续。
+很好，我们继续推进。
 
-目前 AudioBridge 已经完成：
+目前我们已经完成：
 
-| 阶段           | 状态 |
-| ------------ | -- |
-| 项目初始化        | ✅  |
-| 项目愿景         | ✅  |
-| 软件需求规格       | ✅  |
-| 系统架构         | ✅  |
-| Gradle 多模块骨架 | ✅  |
+| Deliverable | 内容                                  | 状态 |
+| ----------- | ----------------------------------- | -- |
+| D-0001      | Project Vision                      | ✅  |
+| D-0002      | Software Requirements Specification | ✅  |
+| D-0003      | System Architecture                 | ✅  |
+| D-0004      | Gradle Multi Module Skeleton        | ✅  |
+| D-0005      | Thread Model                        | ✅  |
 
-现在进入一个非常关键的阶段：
+现在进入 **网络架构设计**。
 
-> **设计实时音频系统的线程模型**
+这一篇非常重要，因为 AudioBridge 的核心就是：
 
-这一步决定以后你的 AudioBridge 是否会出现：
+> Android 如何稳定地把实时 PCM 音频送到 Desktop，并且在 WiFi 波动时保持播放体验。
 
-* 播放卡顿
-* 爆音
-* 延迟越来越高
-* CPU 占用异常
-* 网络抖动导致声音断裂
+这里我们要解决 AudioRelay 当前的问题：
 
-很多音频项目失败，不是因为不会写 Socket，而是线程模型设计错误。
+* WiFi 抖动导致卡顿
+* 消息通知导致音频中断
+* 长时间播放不稳定
+* 重连体验差
 
 ---
 
-# 📦 Deliverable D-0005
+# 📦 Deliverable D-0006
 
 ## Milestone
 
@@ -37,23 +36,21 @@ M2 - Architecture Design
 ## 文件
 
 ```text
-docs/02-architecture/03-ThreadModel.md
+docs/02-architecture/04-NetworkArchitecture.md
 ```
 
 ## Commit Message
 
-```text
-docs(architecture): add audio thread model design
+```bash
+docs(architecture): add network architecture design
 ```
 
 ---
 
-# 📄 文档内容
-
-复制以下内容：
+# 📄 文档内容（可直接复制）
 
 ````markdown
-# AudioBridge Thread Model Design
+# AudioBridge Network Architecture
 
 > Version: v1.0  
 > Status: Draft  
@@ -62,405 +59,691 @@ docs(architecture): add audio thread model design
 
 # 1. Overview
 
-AudioBridge is a real-time audio transmission system.
+This document defines the network architecture of AudioBridge.
 
-Unlike ordinary network applications, audio systems have strict timing requirements.
+The network layer is responsible for:
 
-The architecture must separate:
-
-- Network processing
-- Audio buffering
-- Audio rendering
-- UI operations
-
-No blocking operation is allowed inside the audio rendering thread.
+- Device discovery
+- Connection establishment
+- Audio transmission
+- Control communication
+- Heartbeat
+- Reconnection
 
 
----
-
-# 2. Design Goals
-
-The thread model must provide:
+The design target is:
 
 - Low latency
-- Stable playback
-- Network jitter tolerance
-- Independent UI
-- Predictable resource usage
+- Stable streaming
+- LAN optimized
+- Simple implementation
 
 
 ---
 
-# 3. Desktop Thread Architecture
+# 2. Network Topology
+
+
+AudioBridge adopts a client-server architecture.
+
+
+```
++-------------+              +--------------+
+|             |              |              |
+| Android     | ------------ | Desktop      |
+| Sender      |    TCP       | Receiver     |
+|             |              |              |
++-------------+              +--------------+
+
+```
+
+
+Android acts as:
+
+Audio Source
+
+
+Desktop acts as:
+
+Audio Receiver
+
+
+---
+
+# 3. Transport Selection
+
+
+## 3.1 TCP
+
+
+Version 1.0 uses TCP as the primary transport protocol.
+
+
+Reasons:
+
+
+### Reliability
+
+TCP provides:
+
+- Packet ordering
+- Retransmission
+- Error detection
+
+
+Audio streaming requires continuous ordered PCM data.
+
+
+---
+
+### Simplicity
+
+TCP avoids implementing:
+
+- Packet recovery
+- Sequence management
+- Congestion control
+
+
+---
+
+### LAN Performance
+
+In a normal WiFi LAN:
+
+TCP latency is acceptable.
+
+Target:
+
+<50ms
+
+
+---
+
+# 3.2 Future UDP Support
+
+
+Future versions may introduce UDP transport.
+
+
+Possible architecture:
+
+
+```
+Audio Data
+
+        UDP
+
+
+Control Data
+
+        TCP
+
+```
+
+
+Advantages:
+
+- Lower latency
+- Better real-time behavior
+
+
+However Version 1.0 prioritizes stability.
+
+
+---
+
+# 4. Discovery Architecture
+
+
+Before connection:
+
+Android must discover available desktop receivers.
+
+
+Discovery flow:
 
 
 ```mermaid
-flowchart LR
+sequenceDiagram
 
 
-UI["JavaFX UI Thread"]
+Android->>Broadcast: Discovery Request
 
-Network["Netty EventLoop"]
+Desktop->>Broadcast: Discovery Response
 
-Decoder["Packet Decoder Thread"]
+Android->>Desktop: TCP Connect
 
-Buffer["Audio Ring Buffer"]
-
-Audio["Audio Render Thread"]
-
-WASAPI["WASAPI Callback"]
-
-
-
-UI --> Network
-
-Network --> Decoder
-
-Decoder --> Buffer
-
-Buffer --> Audio
-
-Audio --> WASAPI
+Desktop->>Android: Session Accept
 
 ```
 
 
 ---
 
-# 4. Desktop Thread Responsibilities
+# 5. Discovery Protocol
 
 
-## 4.1 JavaFX UI Thread
+Discovery uses UDP broadcast.
 
 
-Responsibility:
-
-- User interaction
-- Device display
-- Settings modification
-- Status monitoring
-
-
-Forbidden:
-
-- Network operation
-- Audio processing
-- File IO
-
-
----
-
-## 4.2 Netty EventLoop
-
-
-Responsibility:
-
-- TCP connection
-- Packet receiving
-- Heartbeat
-
-
-Characteristics:
-
-- Event driven
-- Non blocking
-
-
-Forbidden:
-
-- Audio decoding
-- UI update directly
-
-
----
-
-## 4.3 Packet Decoder Thread
-
-
-Responsibility:
-
-- Validate packet
-- Decode header
-- Extract PCM payload
-
-
-Input:
-
-Network packet
-
-
-Output:
-
-Audio Frame
-
-
----
-
-## 4.4 Audio Ring Buffer
-
-
-Responsibility:
-
-Absorb network jitter.
-
-
-Example:
+Default port:
 
 
 ```
-Network
-
-packet
-
-packet
-
-delay
-
-packet
+28765
+```
 
 
-        ↓
+Request:
 
 
-Ring Buffer
+```
+AB_DISCOVER
+```
 
 
-        ↓
+Response:
 
 
-constant audio stream
+```
+AB_DEVICE
+
+deviceId
+
+deviceName
+
+ip
+
+port
+
+version
 
 ```
 
 
 ---
 
-## 4.5 Audio Render Thread
-
-
-Responsibility:
-
-Provide continuous PCM data to audio backend.
-
-
-Requirements:
-
-- High priority
-- No blocking
-- No memory allocation
-
-
-Forbidden:
-
-- Network access
-- Logging
-- UI update
-
-
----
-
-# 5. Android Thread Architecture
+# 6. TCP Session Lifecycle
 
 
 ```mermaid
-flowchart LR
+stateDiagram-v2
 
 
-UI["Compose UI"]
-
-Service["Foreground Service"]
-
-Capture["Audio Capture Thread"]
-
-Encoder["Packet Encoder"]
-
-Network["Network Thread"]
+[*] --> Disconnected
 
 
-UI --> Service
+Disconnected --> Connecting
 
-Service --> Capture
 
-Capture --> Encoder
+Connecting --> Connected
 
-Encoder --> Network
+
+Connected --> Streaming
+
+
+Streaming --> Reconnecting
+
+
+Reconnecting --> Connected
+
+
+Streaming --> Disconnected
+
+Disconnected --> [*]
 
 ```
 
 
 ---
 
-# 6. Android Thread Responsibilities
+# 7. Connection States
 
 
-## UI Thread
+## Disconnected
 
 
-Responsible:
-
-- Device selection
-- Connection control
+No active connection.
 
 
 ---
 
-## Foreground Service
+## Connecting
 
 
-Responsible:
-
-- Keep audio capture alive
-- Manage lifecycle
+TCP handshake in progress.
 
 
 ---
 
-## Audio Capture Thread
+## Connected
 
 
-Responsible:
+Connection established.
 
-- AudioRecord
-- PCM reading
-
-
-Requirements:
-
-- Stable sampling interval
-- Low latency
+Waiting for streaming.
 
 
 ---
 
-## Network Thread
+## Streaming
 
 
-Responsible:
-
-- Packet transmission
-- Heartbeat
+Audio packets are transmitted.
 
 
 ---
 
-# 7. Thread Communication Model
+## Reconnecting
 
 
-All thread communication uses asynchronous queues.
+Temporary network failure recovery.
+
+
+---
+
+# 8. Packet Architecture
+
+
+All TCP communication uses AudioBridge Packet Format.
+
+
+Structure:
+
+
+```
+
++----------------+
+| Header         |
++----------------+
+| Payload        |
++----------------+
+
+
+```
+
+
+---
+
+# 9. Packet Header
+
+
+Fixed length header:
+
+
+| Field | Size |
+|-|-|
+| Magic | 2 bytes |
+| Version | 1 byte |
+| Type | 1 byte |
+| Sequence | 8 bytes |
+| Timestamp | 8 bytes |
+| Payload Length | 4 bytes |
+
+
+Total:
+
+
+24 bytes
+
+
+---
+
+# 10. Packet Types
+
+
+| Type | Description |
+|-|-|
+| 0x01 | Discovery |
+| 0x02 | Handshake |
+| 0x03 | Audio |
+| 0x04 | Heartbeat |
+| 0x05 | Control |
+| 0x06 | Disconnect |
+
+
+---
+
+# 11. Audio Packet
+
+
+Audio packet contains:
+
+
+```
+Header
+
++
+
+PCM Data
+
+```
 
 
 Example:
 
 
 ```
-Network Thread
+Sequence:
 
-        |
-
-        v
+10245
 
 
-BlockingQueue<AudioPacket>
+Timestamp:
+
+123456789
 
 
-        |
+Payload:
 
-        v
+PCM bytes
 
-
-Audio Thread
-
-```
-
-
-No direct method call across threads.
-
-
----
-
-# 8. Thread Safety Rules
-
-
-## Rule 1
-
-Audio thread must never wait.
-
-
-Bad:
-
-```java
-queue.take();
-```
-
-
-Good:
-
-```java
-queue.poll();
 ```
 
 
 ---
 
-## Rule 2
-
-No object allocation inside audio callback.
+# 12. Sequence Number
 
 
-Bad:
-
-```java
-new byte[];
-```
+Every packet contains sequence number.
 
 
-Good:
-
-Use preallocated buffers.
+Purpose:
 
 
----
-
-## Rule 3
-
-UI updates must use event dispatch.
+- Detect missing packet
+- Debug network
+- Statistics
 
 
 Example:
 
 
 ```
-Audio Thread
+100
 
-      |
+101
 
-      v
+102
 
-Event Bus
+104
 
-      |
 
-      v
+Missing:
 
-JavaFX Thread
+103
 
 ```
 
 
 ---
 
-# 9. Buffer Strategy
+# 13. Timestamp
 
 
-AudioBridge uses multiple buffering layers.
+Timestamp is generated by Android capture side.
+
+
+Purpose:
+
+
+- Synchronization
+- Latency measurement
+- Debugging
+
+
+Unit:
+
+
+microsecond
+
+
+---
+
+# 14. Heartbeat
+
+
+Heartbeat interval:
 
 
 ```
-TCP Buffer
+5 seconds
+```
+
+
+Timeout:
+
+
+```
+15 seconds
+```
+
+
+Flow:
+
+
+```mermaid
+sequenceDiagram
+
+
+Desktop->>Android: Heartbeat
+
+Android->>Desktop: Ack
+
+
+```
+
+
+---
+
+# 15. Reconnection Strategy
+
+
+When connection lost:
+
+
+```
+
+Detect Failure
 
 ↓
 
-Packet Queue
+Enter Reconnecting
+
+↓
+
+Retry Connection
+
+↓
+
+Restore Session
+
+↓
+
+Resume Streaming
+
+```
+
+
+Retry policy:
+
+
+| Attempt | Delay |
+|-|-|
+| 1 | 1s |
+| 2 | 2s |
+| 3 | 5s |
+| 4+ | 10s |
+
+
+---
+
+# 16. Flow Control
+
+
+Problem:
+
+
+Network speed may be lower than audio production rate.
+
+
+Solution:
+
+
+Use buffer feedback.
+
+
+```
+
+Sender
+
+↓
+
+Network
+
+↓
+
+Receiver Buffer
+
+
+```
+
+
+Receiver reports:
+
+- Buffer level
+- Packet loss
+- Delay
+
+
+---
+
+# 17. Back Pressure
+
+
+When receiver buffer is full:
+
+
+Desktop sends:
+
+
+```
+SLOW_DOWN
+
+```
+
+
+Android reduces sending speed.
+
+
+---
+
+# 18. Security Considerations
+
+
+Version 1.0:
+
+LAN trusted environment.
+
+
+Future:
+
+
+- TLS
+- Device authentication
+- Encryption
+
+
+---
+
+# 19. Performance Target
+
+
+| Item | Target |
+|-|-|
+| Discovery | <3s |
+| Connection | <1s |
+| Latency | <50ms |
+| Packet loss recovery | Automatic |
+| Long session | >8h |
+
+
+---
+
+# End
+
+
+This document defines the network architecture of AudioBridge.
+
+All network implementation must follow this specification.
+````
+
+---
+
+# ✅ 验收清单
+
+创建：
+
+```text
+docs/02-architecture/04-NetworkArchitecture.md
+```
+
+检查：
+
+* [ ] Mermaid 渲染正常
+* [ ] Packet 结构明确
+* [ ] 状态机明确
+* [ ] TCP 方案确认
+
+提交：
+
+```bash
+git add .
+
+git commit -m "docs(architecture): add network architecture design"
+
+git push origin develop
+```
+
+---
+
+# 下一阶段 D-0007
+
+下一篇：
+
+```text
+docs/02-architecture/05-AudioPipeline.md
+```
+
+这是整个项目最核心的一篇。
+
+我们会详细设计：
+
+* Android AudioPlaybackCapture
+* PCM 格式
+* Sample Rate
+* Channel Layout
+* Frame
+* Packet
+* Ring Buffer
+* Jitter Buffer
+* WASAPI Buffer
+* Latency 计算
+
+最终会回答一个核心问题：
+
+> 为什么 AudioBridge 可以比 AudioRelay 更稳定？
+
+因为稳定性最终不是靠 WiFi，而是靠：
+
+```
+Capture Buffer
+
+↓
+
+Network Buffer
 
 ↓
 
@@ -468,207 +751,8 @@ Jitter Buffer
 
 ↓
 
-Audio Ring Buffer
-
-↓
-
-WASAPI Buffer
+Render Buffer
 
 ```
 
-
-Each layer solves different problems.
-
-
----
-
-# 10. Latency Target
-
-
-Target:
-
-
-| Component | Target |
-|-|-|
-| Network | 5-20ms |
-| Jitter Buffer | 20ms |
-| Audio Buffer | 10ms |
-| Total | <50ms |
-
-
----
-
-# 11. Error Handling
-
-
-Network interruption:
-
-
-```
-Network Lost
-
-↓
-
-Heartbeat Timeout
-
-↓
-
-Connection State Changed
-
-↓
-
-Reconnect
-
-↓
-
-Resume Playback
-
-```
-
-
-Audio starvation:
-
-
-```
-Ring Buffer Empty
-
-↓
-
-Insert Silence Frame
-
-↓
-
-Continue Playback
-
-```
-
-
----
-
-# 12. Thread Naming Convention
-
-
-Desktop:
-
-
-```
-AB-Netty-Worker
-
-AB-Decoder
-
-AB-Audio-Render
-
-AB-Heartbeat
-
-```
-
-
-Android:
-
-
-```
-AB-Capture
-
-AB-Network
-
-AB-Heartbeat
-
-```
-
-
----
-
-# 13. Future Optimization
-
-
-Future versions may introduce:
-
-
-- Virtual Threads
-- Lock-free Queue
-- Native audio callback
-- Real-time scheduler
-
-
-However, Version 1.0 prioritizes stability.
-
-
----
-
-# End
-
-This document defines the thread architecture of AudioBridge.
-
-All implementations must follow this model.
-````
-
----
-
-# ✅ 验收清单
-
-完成：
-
-* [ ] 创建 `docs/02-architecture/03-ThreadModel.md`
-* [ ] Markdown Mermaid 渲染正常
-* [ ] Commit
-
-执行：
-
-```bash
-git add .
-
-git commit -m "docs(architecture): add audio thread model design"
-
-git push origin develop
-```
-
----
-
-# 下一阶段 D-0006
-
-下一篇非常重要：
-
-```text
-docs/02-architecture/04-NetworkArchitecture.md
-```
-
-我们会设计 AudioBridge 的核心通信层。
-
-内容包括：
-
-* 为什么选择 TCP 而不是 UDP
-* Discovery 协议
-* TCP Session 生命周期
-* Packet 结构
-* Header 设计
-* Sequence Number
-* Timestamp
-* Heartbeat
-* Reconnect
-* Flow Control
-* Back Pressure
-
-这一篇完成后，我们会开始进入：
-
-> protocol 模块真正设计阶段
-
-也就是后续代码里的：
-
-```java
-AudioPacket
-HeartbeatPacket
-DiscoveryPacket
-ControlPacket
-```
-
-都会依据它实现。
-
----
-
-你继续提交即可。
-
-完成后告诉我：
-
-> 网络架构开始
-
-我们继续 D-0006。
+下一篇完成后，我们的音频链路就真正成型。你继续提交，我继续 D-0007。
