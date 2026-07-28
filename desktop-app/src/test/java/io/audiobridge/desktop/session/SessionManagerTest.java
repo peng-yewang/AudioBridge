@@ -46,6 +46,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SessionManagerTest {
 
     @Test
+    void noResponseHasNoHandshakeDecisionAndGuardsAccessor() {
+        SessionRouteResult result = SessionRouteResult.noResponse();
+
+        assertFalse(result.hasHandshakeDecision());
+        assertThrows(IllegalStateException.class, result::handshakeDecision);
+    }
+
+    @Test
     void closeAllWaitsForInFlightOpenPublicationAndOwnsItsShutdown() throws Exception {
         ControllableAudioRenderer renderer = new ControllableAudioRenderer();
         CountDownLatch factoryEntered = new CountDownLatch(1);

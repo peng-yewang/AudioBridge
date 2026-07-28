@@ -4,7 +4,7 @@
 > 当前分支：`feature/handshake-response`
 > 合入前基线：`develop` 提交 `b3cadd5`（`feat(desktop): add simulated PCM renderer and session lifecycle (#2)`）
 > 最终验证范围：`develop...feature/handshake-response` 当前 HEAD
-> 当前阶段：M6 Handshake Response 合同、Desktop 发送路径与 fresh 验证
+> 当前阶段：M7 Handshake Response 合同、Desktop 发送路径与 fresh 验证
 
 ## 已实现的握手响应合同
 
