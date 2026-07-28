@@ -12,6 +12,7 @@ import io.audiobridge.protocol.Packet;
 import io.audiobridge.protocol.message.AudioPacket;
 import io.audiobridge.protocol.message.ControlPacket;
 import io.audiobridge.protocol.message.HandshakePacket;
+import io.audiobridge.protocol.message.HandshakeResponsePacket;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
@@ -156,19 +157,26 @@ public final class SessionManager {
         return new OpenResult(session, managed, existing, List.copyOf(preparedFailures));
     }
 
-    public void route(ChannelId channelId, Packet packet) {
+    public SessionRouteResult route(ChannelId channelId, Packet packet) {
         Objects.requireNonNull(channelId, "Channel id must not be null");
         Objects.requireNonNull(packet, "Packet must not be null");
         AudioSession session = requireSession(channelId).session();
 
         if(packet instanceof HandshakePacket handshake) {
-            session.onHandshake(handshake);
+            return SessionRouteResult.handshake(session.onHandshake(handshake));
         } else if(packet instanceof AudioPacket audio) {
             session.onAudio(audio);
+            return SessionRouteResult.noResponse();
         } else if(packet instanceof HeartbeatPacket heartbeat) {
             session.onHeartbeat(heartbeat);
+            return SessionRouteResult.noResponse();
         } else if(packet instanceof ControlPacket control) {
             session.onControl(control);
+            return SessionRouteResult.noResponse();
+        } else if(packet instanceof HandshakeResponsePacket) {
+            String reason = "HANDSHAKE_RESPONSE direction is not valid from client to Desktop";
+            session.onProtocolError(reason);
+            throw new SessionException(reason);
         } else {
             String reason = "Unsupported packet class: " + packet.getClass().getName();
             session.onProtocolError(reason);
