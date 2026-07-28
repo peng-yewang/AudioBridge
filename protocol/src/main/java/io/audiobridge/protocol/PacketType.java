@@ -14,7 +14,9 @@ public enum PacketType {
 
     CONTROL((byte)0x05),
 
-    DISCONNECT((byte)0x06);
+    DISCONNECT((byte)0x06),
+
+    HANDSHAKE_RESPONSE((byte)0x07);
 
 
     private final byte value;

@@ -7,6 +7,8 @@ import io.audiobridge.protocol.PacketType;
 import io.audiobridge.protocol.message.AudioPacket;
 import io.audiobridge.protocol.message.ControlPacket;
 import io.audiobridge.protocol.message.HandshakePacket;
+import io.audiobridge.protocol.message.HandshakeResponsePacket;
+import io.audiobridge.protocol.message.HandshakeResponseStatus;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 
 import io.netty.buffer.ByteBuf;
@@ -122,6 +124,29 @@ public class PacketDecoder
                 yield new HandshakePacket(
                         sequence,
                         timestamp,
+                        payload.readInt(),
+                        payload.readByte(),
+                        payload.readByte()
+                );
+
+            }
+
+            case HANDSHAKE_RESPONSE -> {
+
+                requireLength(type, payload, 15);
+                long requestSequence = payload.readLong();
+                byte statusValue = payload.readByte();
+                HandshakeResponseStatus status;
+                try {
+                    status = HandshakeResponseStatus.from(statusValue);
+                } catch(IllegalArgumentException e) {
+                    throw new CorruptedFrameException(e.getMessage(), e);
+                }
+                yield new HandshakeResponsePacket(
+                        sequence,
+                        timestamp,
+                        requestSequence,
+                        status,
                         payload.readInt(),
                         payload.readByte(),
                         payload.readByte()
