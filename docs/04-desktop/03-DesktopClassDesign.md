@@ -46,9 +46,9 @@ classes remain targets rather than current classes.
 
 ## 2. Network classes
 
-`AudioServer` owns the Netty boss/worker groups, listening channel, and client
-Channel group. Startup rolls resources back on bind failure; shutdown closes
-the listener, Sessions, clients, and EventLoops idempotently.
+`AudioServer` owns the Netty boss/worker groups and listening Channel. Startup
+rolls resources back on bind failure; shutdown closes the listener, delegates
+client Session shutdown to `SessionManager`, and then stops the EventLoops.
 
 `NettyInitializer` installs `PacketDecoder`, `PacketEncoder`, and one
 `AudioChannelHandler` per Channel. The handler remains a packet router:
@@ -66,7 +66,11 @@ Renderer termination.
 
 ## 3. Session ownership and shutdown
 
-`SessionManager` owns `ChannelId -> ManagedSession(Channel, AudioSession)`.
+`SessionManager` owns `ChannelId -> ManagedSession(Channel, AudioSession)` and
+therefore the client Channels for the lifetime of their Sessions. Its first
+`closeAll()` permanently closes Session admission; an `open()` already inside
+the admission boundary is published before shutdown takes its snapshot, while
+later opens are rejected and their Channels are closed best-effort.
 Each `AudioSession` owns its negotiated format, state machine, `AudioPipeline`,
 and exactly one `AudioRenderer`. The default factory creates a
 `SimulatedAudioRenderer` with stable defaults, no injected jitter, and a

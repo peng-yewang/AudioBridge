@@ -10,6 +10,7 @@ import io.audiobridge.protocol.message.HeartbeatPacket;
 import io.netty.channel.Channel;
 import io.netty.channel.DefaultChannelPromise;
 import io.netty.channel.DefaultChannelId;
+import io.netty.channel.EventLoop;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 
@@ -21,9 +22,17 @@ import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -31,6 +40,82 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SessionManagerTest {
+
+    @Test
+    void closeAllWaitsForInFlightOpenPublicationAndOwnsItsShutdown() throws Exception {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        CountDownLatch factoryEntered = new CountDownLatch(1);
+        CountDownLatch releaseFactory = new CountDownLatch(1);
+        SessionManager manager = new SessionManager((sessionId, pipeline, failureListener) -> {
+            factoryEntered.countDown();
+            awaitFactoryRelease(releaseFactory);
+            renderer.observe(pipeline);
+            renderer.attachFailureListener(failureListener);
+            return renderer;
+        });
+        EmbeddedChannel channel = new EmbeddedChannel();
+        ExecutorService callers = Executors.newFixedThreadPool(2);
+        Future<AudioSession> opening = callers.submit(() -> manager.open(channel));
+        assertTrue(factoryEntered.await(2, TimeUnit.SECONDS));
+        Future<CompletableFuture<Void>> closing = callers.submit(manager::closeAll);
+
+        try {
+            assertThrows(
+                    TimeoutException.class,
+                    () -> closing.get(250, TimeUnit.MILLISECONDS)
+            );
+            releaseFactory.countDown();
+            AudioSession session = opening.get(2, TimeUnit.SECONDS);
+            CompletableFuture<Void> shutdown = closing.get(2, TimeUnit.SECONDS);
+            channel.runPendingTasks();
+
+            assertFalse(shutdown.isDone());
+            renderer.completeTermination();
+            shutdown.join();
+
+            assertEquals(SessionState.CLOSED, session.state());
+            assertEquals(0, manager.size());
+            assertFalse(channel.isOpen());
+        } finally {
+            releaseFactory.countDown();
+            renderer.completeTermination();
+            try {
+                opening.get(2, TimeUnit.SECONDS);
+                CompletableFuture<Void> cleanup = manager.closeAll();
+                channel.runPendingTasks();
+                cleanup.handle((ignored, failure) -> null).join();
+            } catch(Exception ignored) {
+                // Preserve the original assertion while releasing test resources.
+            }
+            callers.shutdownNow();
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void openAfterCloseAllClosesChannelWithoutCallingFactoryOrPublishingSession() {
+        AtomicInteger factoryCalls = new AtomicInteger();
+        SessionManager manager = new SessionManager((sessionId, pipeline, failureListener) -> {
+            factoryCalls.incrementAndGet();
+            throw new AssertionError("Renderer factory called after shutdown admission closed");
+        });
+        manager.closeAll().join();
+        EmbeddedChannel channel = new EmbeddedChannel();
+
+        try {
+            IllegalStateException rejection = assertThrows(
+                    IllegalStateException.class,
+                    () -> manager.open(channel)
+            );
+
+            assertTrue(rejection.getMessage().contains("shutting down"));
+            assertEquals(0, factoryCalls.get());
+            assertEquals(0, manager.size());
+            assertFalse(channel.isOpen());
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
 
     @Test
     void managesAndRoutesASessionByChannelId() {
@@ -144,6 +229,104 @@ class SessionManagerTest {
             renderer.completeTermination();
             boundary.failClose(closeFailure);
             boundary.runPendingTasks();
+            boundary.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void closeAllExecuteRejectionRunsFailSafeAndAggregatesEveryFailure() {
+        RejectedExecutionException schedulingFailure =
+                new RejectedExecutionException("event loop rejected close");
+        IllegalStateException stopFailure = new IllegalStateException("stop failed");
+        IllegalArgumentException closeFailure = new IllegalArgumentException("close failed");
+        UnsupportedOperationException rendererFailure =
+                new UnsupportedOperationException("renderer termination failed");
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer()
+                .failStopWith(stopFailure);
+        SessionManager manager = new SessionManager(factory(renderer));
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        AudioSession session = manager.open(boundary.channel());
+        manager.route(boundary.channel().id(), handshake());
+        boundary.rejectExecuteWith(schedulingFailure);
+
+        CompletableFuture<Void> close = manager.closeAll();
+
+        try {
+            assertEquals(0, manager.size());
+            assertFalse(session.pipeline().metrics().running());
+            assertEquals(1, boundary.closeCount());
+            assertFalse(close.isDone());
+
+            renderer.failTermination(rendererFailure);
+            assertFalse(close.isDone());
+
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+
+            assertSame(schedulingFailure, aggregate.getCause());
+            assertEquals(
+                    List.of(stopFailure, closeFailure, rendererFailure),
+                    List.of(schedulingFailure.getSuppressed())
+            );
+            assertEquals(SessionState.CLOSED, session.state());
+        } finally {
+            boundary.allowExecute();
+            renderer.completeTermination();
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            boundary.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void rendererFailureExecuteRejectionFailsSafeAndSharesShutdownFailures() {
+        IllegalStateException rendererFailure = new IllegalStateException("render loop failed");
+        RejectedExecutionException schedulingFailure =
+                new RejectedExecutionException("event loop rejected renderer failure");
+        IllegalArgumentException closeFailure = new IllegalArgumentException("close failed");
+        UnsupportedOperationException terminationFailure =
+                new UnsupportedOperationException("renderer termination failed");
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = new SessionManager(factory(renderer));
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        AudioSession session = manager.open(boundary.channel());
+        manager.route(boundary.channel().id(), handshake());
+        boundary.rejectExecuteWith(schedulingFailure);
+
+        try {
+            assertDoesNotThrow(() -> renderer.reportFailure(rendererFailure));
+
+            assertEquals(SessionState.FAILED, session.state());
+            assertEquals(1, session.metrics().pipelineErrorCount());
+            assertFalse(session.pipeline().metrics().running());
+            assertTrue(renderer.stopCount() >= 1);
+            assertEquals(0, manager.size());
+            assertEquals(1, boundary.closeCount());
+
+            CompletableFuture<Void> close = manager.closeAll();
+            assertFalse(close.isDone());
+            renderer.failTermination(terminationFailure);
+            assertFalse(close.isDone());
+
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+
+            assertSame(rendererFailure, aggregate.getCause());
+            assertEquals(
+                    List.of(schedulingFailure, closeFailure, terminationFailure),
+                    List.of(rendererFailure.getSuppressed())
+            );
+            assertEquals(SessionState.FAILED, session.state());
+        } finally {
+            boundary.allowExecute();
+            renderer.completeTermination();
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            CompletableFuture<Void> cleanup = manager.closeAll();
+            boundary.runPendingTasks();
+            cleanup.handle((ignored, failure) -> null).join();
             boundary.finishAndReleaseAll();
         }
     }
@@ -382,11 +565,38 @@ class SessionManagerTest {
         };
     }
 
+    private static void awaitFactoryRelease(CountDownLatch releaseFactory) {
+        try {
+            releaseFactory.await();
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while factory was gated", interrupted);
+        }
+    }
+
     private static final class ControllableCloseChannel {
         private final EmbeddedChannel delegate = new EmbeddedChannel();
         private final AtomicInteger closeCount = new AtomicInteger();
         private final AtomicReference<DefaultChannelPromise> closeFutureReference =
                 new AtomicReference<>();
+        private final AtomicReference<RuntimeException> executeFailure = new AtomicReference<>();
+        private final EventLoop eventLoop = (EventLoop) Proxy.newProxyInstance(
+                EventLoop.class.getClassLoader(),
+                new Class<?>[] {EventLoop.class},
+                (proxy, method, arguments) -> {
+                    if(method.getName().equals("execute")) {
+                        RuntimeException failure = executeFailure.get();
+                        if(failure != null) {
+                            throw failure;
+                        }
+                    }
+                    try {
+                        return method.invoke(delegate.eventLoop(), arguments);
+                    } catch(InvocationTargetException invocationFailure) {
+                        throw invocationFailure.getCause();
+                    }
+                }
+        );
         private final Channel channel = (Channel) Proxy.newProxyInstance(
                 Channel.class.getClassLoader(),
                 new Class<?>[] {Channel.class},
@@ -394,6 +604,9 @@ class SessionManagerTest {
                     if(method.getName().equals("close") && method.getParameterCount() == 0) {
                         closeCount.incrementAndGet();
                         return closeFutureReference.get();
+                    }
+                    if(method.getName().equals("eventLoop")) {
+                        return eventLoop;
                     }
                     try {
                         return method.invoke(delegate, arguments);
@@ -415,6 +628,14 @@ class SessionManagerTest {
 
         private int closeCount() {
             return closeCount.get();
+        }
+
+        private void rejectExecuteWith(RuntimeException failure) {
+            executeFailure.set(failure);
+        }
+
+        private void allowExecute() {
+            executeFailure.set(null);
         }
 
         private void failClose(Throwable failure) {

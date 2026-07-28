@@ -36,8 +36,10 @@ public final class SessionManager {
             new ConcurrentHashMap<>();
     private final Set<CompletableFuture<Void>> terminatingSessions =
             ConcurrentHashMap.newKeySet();
+    private final Object lifecycleMonitor = new Object();
     private final int pipelineCapacityBytes;
     private final AudioRendererFactory rendererFactory;
+    private boolean acceptingSessions = true;
 
     public SessionManager() {
         this(DEFAULT_PIPELINE_CAPACITY_BYTES, SessionManager::createDefaultRenderer);
@@ -71,6 +73,24 @@ public final class SessionManager {
 
     public AudioSession open(Channel channel) {
         Objects.requireNonNull(channel, "Channel must not be null");
+        synchronized(lifecycleMonitor) {
+            if(acceptingSessions) {
+                return openAdmitted(channel);
+            }
+        }
+
+        IllegalStateException rejection = new IllegalStateException(
+                "Session manager is shutting down"
+        );
+        try {
+            channel.close();
+        } catch(Throwable closeFailure) {
+            rejection.addSuppressed(closeFailure);
+        }
+        throw rejection;
+    }
+
+    private AudioSession openAdmitted(Channel channel) {
         String sessionId = channel.id().asLongText();
         AudioPipeline pipeline = new AudioPipeline(
                 PcmAudioFormat.DESKTOP_PCM,
@@ -178,19 +198,22 @@ public final class SessionManager {
     }
 
     public CompletableFuture<Void> closeAll() {
-        ManagedSession[] snapshot = sessions.values().toArray(ManagedSession[]::new);
-        List<CompletableFuture<Void>> completions = new ArrayList<>(
-                terminatingSessions.size() + snapshot.length
-        );
-        completions.addAll(terminatingSessions);
+        ManagedSession[] snapshot;
+        List<CompletableFuture<Void>> completions;
+        synchronized(lifecycleMonitor) {
+            acceptingSessions = false;
+            snapshot = sessions.values().toArray(ManagedSession[]::new);
+            completions = new ArrayList<>(terminatingSessions);
+            for(ManagedSession managed : snapshot) {
+                completions.add(trackShutdown(managed));
+            }
+        }
         for(ManagedSession managed : snapshot) {
             Channel channel = managed.channel();
-            CompletableFuture<Void> completion = trackShutdown(managed);
-            completions.add(completion);
             try {
                 channel.eventLoop().execute(() -> closeManaged(managed));
             } catch(RuntimeException e) {
-                completion.completeExceptionally(e);
+                closeManaged(managed, e);
             }
         }
         return CompletableFuture.allOf(completions.toArray(CompletableFuture[]::new));
@@ -211,6 +234,10 @@ public final class SessionManager {
     }
 
     private void closeManaged(ManagedSession managed) {
+        closeManaged(managed, null);
+    }
+
+    private void closeManaged(ManagedSession managed, Throwable initialFailure) {
         Channel channel = managed.channel();
         AudioSession session = managed.session();
         trackShutdown(managed);
@@ -218,11 +245,11 @@ public final class SessionManager {
             return;
         }
 
-        Throwable requestFailure = null;
+        Throwable requestFailure = initialFailure;
         try {
             session.requestClose();
         } catch(Throwable e) {
-            requestFailure = e;
+            requestFailure = appendFailure(requestFailure, e);
         }
 
         ChannelFuture closeFuture;
@@ -249,12 +276,69 @@ public final class SessionManager {
             AtomicReference<AudioSession> sessionReference,
             Throwable failure
     ) {
-        channel.eventLoop().execute(() -> {
+        try {
+            channel.eventLoop().execute(() -> {
+                AudioSession session = sessionReference.get();
+                if(session != null) {
+                    handleRendererFailure(channel, session, failure);
+                }
+            });
+        } catch(RuntimeException schedulingFailure) {
             AudioSession session = sessionReference.get();
             if(session != null) {
-                handleRendererFailure(channel, session, failure);
+                handleRejectedRendererFailure(
+                        channel,
+                        session,
+                        failure,
+                        schedulingFailure
+                );
             }
-        });
+        }
+    }
+
+    private void handleRejectedRendererFailure(
+            Channel channel,
+            AudioSession session,
+            Throwable cause,
+            Throwable schedulingFailure
+    ) {
+        ManagedSession managed = sessions.get(channel.id());
+        if(managed == null || managed.session() != session) {
+            return;
+        }
+        trackShutdown(managed);
+        if(!sessions.remove(channel.id(), managed) || !managed.beginShutdown()) {
+            return;
+        }
+
+        Throwable failure = normalizeRendererFailure(cause);
+        failure = appendFailure(failure, schedulingFailure);
+        String detail = failure.getMessage() == null
+                ? failure.getClass().getSimpleName()
+                : failure.getMessage();
+        try {
+            session.onPipelineError("Audio renderer failed: " + detail, failure);
+        } catch(Throwable stateFailure) {
+            failure = appendFailure(failure, stateFailure);
+        }
+
+        ChannelFuture closeFuture;
+        try {
+            closeFuture = channel.close();
+        } catch(Throwable closeInvocationFailure) {
+            completeAfterRenderer(
+                    session,
+                    appendFailure(failure, closeInvocationFailure),
+                    managed.shutdownCompletion()
+            );
+            return;
+        }
+        observeCloseAndRenderer(
+                session,
+                closeFuture,
+                failure,
+                managed.shutdownCompletion()
+        );
     }
 
     private void handleRendererFailure(
@@ -266,14 +350,18 @@ public final class SessionManager {
         if(managed == null || managed.session() != session) {
             return;
         }
-        Throwable failure = cause == null
-                ? new IllegalStateException("Unknown audio renderer failure")
-                : cause;
+        Throwable failure = normalizeRendererFailure(cause);
         String detail = failure.getMessage() == null
                 ? failure.getClass().getSimpleName()
                 : failure.getMessage();
         session.onPipelineError("Audio renderer failed: " + detail, failure);
         channel.close();
+    }
+
+    private static Throwable normalizeRendererFailure(Throwable cause) {
+        return cause == null
+                ? new IllegalStateException("Unknown audio renderer failure")
+                : cause;
     }
 
     private CompletableFuture<Void> trackShutdown(ManagedSession managed) {
@@ -345,6 +433,11 @@ public final class SessionManager {
             return additional;
         }
         if(additional != null && additional != primary) {
+            for(Throwable suppressed : primary.getSuppressed()) {
+                if(suppressed == additional) {
+                    return primary;
+                }
+            }
             primary.addSuppressed(additional);
         }
         return primary;
