@@ -246,7 +246,9 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
         try {
             failureListener.accept(failure);
         } catch(RuntimeException | Error listenerFailure) {
-            failure.addSuppressed(listenerFailure);
+            if(listenerFailure != failure) {
+                failure.addSuppressed(listenerFailure);
+            }
         }
     }
 }

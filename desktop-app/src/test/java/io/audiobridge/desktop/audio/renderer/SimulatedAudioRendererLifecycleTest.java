@@ -255,6 +255,42 @@ class SimulatedAudioRendererLifecycleTest {
     }
 
     @Test
+    void listenerRethrowingTheOriginalFailureCannotPreventNormalTermination() {
+        assertTimeoutPreemptively(TEST_TIMEOUT, () -> {
+            IllegalStateException failure = new IllegalStateException("wait failed");
+            AtomicLong listenerCallCount = new AtomicLong();
+            AtomicReference<Throwable> reportedFailure = new AtomicReference<>();
+            RenderWaitStrategy waitStrategy = (deadline, clock, stopRequested) -> {
+                throw failure;
+            };
+            SimulatedAudioRenderer renderer = renderer(
+                    "self-rethrowing-listener",
+                    new ManualClock(0L),
+                    waitStrategy,
+                    JitterSource.none(),
+                    new DiscardingPcmOutput(),
+                    receivedFailure -> {
+                        listenerCallCount.incrementAndGet();
+                        reportedFailure.set(receivedFailure);
+                        throw failure;
+                    }
+            );
+
+            renderer.start();
+            CompletableFuture<Void> termination = renderer.termination();
+
+            assertAll(
+                    () -> assertDoesNotThrow(() -> termination.get(1, TimeUnit.SECONDS)),
+                    () -> assertFalse(termination.isCompletedExceptionally()),
+                    () -> assertEquals(RendererState.FAILED, renderer.metrics().state()),
+                    () -> assertSame(failure, reportedFailure.get()),
+                    () -> assertEquals(1L, listenerCallCount.get()),
+                    () -> assertFalse(renderer.metrics().threadAlive())
+            );
+        });
+    }
+
+    @Test
     void outputExceptionFailsOnceAndStillCompletesTerminationNormally() {
         assertTimeoutPreemptively(TEST_TIMEOUT, () -> {
             ManualClock clock = new ManualClock(0L);
