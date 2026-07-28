@@ -3,6 +3,7 @@
 > 更新日期：2026-07-28
 > 当前分支：`feature/simulated-renderer`
 > 合入前基线：`develop` 提交 `511c66d`
+> 最终验证实现基线：`6e986b2`
 > 当前阶段：M6 Simulated Renderer 与有界稳定性验证
 
 ## 已完成内容
@@ -24,6 +25,10 @@
   jitter 仅影响等待时间。
 - 非阻塞、幂等的 Renderer stop 和异步 termination；SessionManager 聚合
   Channel close 与 Renderer termination，并让并发关闭共享同一个 completion。
+- `closeAll()` 建立终止 admission fence：已获准的 `open()` 必须在关闭快照前
+  发布，栅栏后的新 Session 明确拒绝并 best-effort 关闭 Channel。
+- EventLoop 拒绝任务时同步进入 fail-safe 清理；并发 shutdown/Renderer failure
+  作为同一 Managed Session 的共享 participant 汇聚并保留确定的异常结果。
 - 默认确定性并发档和独立 `extended` 实时时钟稳定性档，均使用有界数据结构。
 
 本阶段没有修改 Wire 字段、消息类型或协议版本。
@@ -52,6 +57,11 @@ CONNECTED -> NEGOTIATING -> READY -> STREAMING
   和 `channelInactive` 竞态只由一个路径拥有实际关闭动作；最终 completion
   同时观察 Channel close 与 Renderer termination，并保留 stop/close/termination
   异常。
+- 首次 `closeAll()` 永久关闭 Session admission。已经进入 admission 临界区的
+  `open()` 会在关闭快照前完成发布；后续 `open()` 被拒绝，避免终止快照遗漏会话。
+- EventLoop 拒绝 close 或 Renderer-failure 投递时，不等待重试而在调用线程执行
+  同一幂等清理路径。每个已接受的失败/关闭尝试先注册为共享 shutdown participant，
+  participant 与 Channel/Renderer 边界均完成后才发布最终结果。
 
 ## PCM 与 Renderer 参数
 
@@ -112,8 +122,8 @@ JavaFX、JNA 和 WASAPI 仍不是当前运行时依赖。
 | Task | Suites | Tests | Failures | Errors | Skipped |
 |---|---:|---:|---:|---:|---:|
 | `protocol:test` | 2 | 14 | 0 | 0 | 0 |
-| `desktop-app:test`（默认确定性档） | 16 | 92 | 0 | 0 | 0 |
-| **默认合计** | **18** | **106** | **0** | **0** | **0** |
+| `desktop-app:test`（默认确定性档） | 16 | 105 | 0 | 0 | 0 |
+| **默认合计** | **18** | **119** | **0** | **0** | **0** |
 | `desktopExtendedTest`（1 分钟） | 1 | 1 | 0 | 0 | 0 |
 
 默认确定性 Renderer 并发档让一个真实 Renderer 线程与一个 producer 同阶段
@@ -127,17 +137,17 @@ Extended 档使用生产 `System.nanoTime`、生产 parking 策略、真实 prod
 ```text
 renderer-benchmark
 elapsed.ms=60015
-pcm.rendered.bytes=7374720
-pcm.read.bytes=7104000
-pcm.silence.bytes=270720
-renderer.underflow.count=138
-renderer.rebuffer.count=138
-ring.overflow.count=2085
-ring.overflow.dropped.bytes=4003200
-ring.contention.dropped.bytes=397440
-buffer.bytes.min.mean.max=5760/17085.55/19200
-jvm.heap.delta.bytes=0
-jvm.heap.samples.bytes=15534224,15534224,15534224,15534224,15534224,15534224,15534224,15534224,15534224,15534224,15534224,15534224
+pcm.rendered.bytes=7384320
+pcm.read.bytes=7094400
+pcm.silence.bytes=289920
+renderer.underflow.count=147
+renderer.rebuffer.count=147
+ring.overflow.count=2051
+ring.overflow.dropped.bytes=3937920
+ring.contention.dropped.bytes=472320
+buffer.bytes.min.mean.max=1920/17106.27/19200
+jvm.heap.delta.bytes=1048576
+jvm.heap.samples.bytes=15526080,16574656,16574656,16574656,16574656,16574656,16574656,16574656,16574656,16574656,16574656,16574656
 jvm.threads.delta=0
 ```
 
@@ -162,8 +172,8 @@ git diff --check
 ```
 
 PowerShell 对 Gradle native `-D` 参数需使用上面的引号形式，否则可能将参数误解
-为任务名。墙钟观测分别为 19.194 s、5.921 s、10.002 s 和 73.471 s；Gradle
-分别报告 18 s、5 s、9 s 和 1 min 12 s。`git diff --check` 通过。
+为任务名。Gradle 分别报告 21 s、8 s、14 s 和 1 min 8 s；extended 命令的工具
+墙钟输出为 70 s。`git diff --check` 通过。
 
 完整 `develop...HEAD` 差异审计确认：仅 `desktop-app` Renderer/Session/Pipeline/
 测试、独立 extended Gradle task，以及 M6 设计/计划/状态文档发生变化；没有新增
@@ -201,6 +211,10 @@ Desktop 仅在本地进入 `READY`，失败时记录原因并关闭 Channel。
 - Session 状态依赖 Channel EventLoop 串行化；未来外部控制线程必须继续投递事件，
   不能直接修改 Session 状态。
 - 当前没有 HandshakeResponse，发送端无法区分 READY 与稍后发生的关闭。
+- 注入式 Renderer factory 若在 Session 发布前错误地以 `null` 调用
+  `failureListener`，当前非阻塞 fail-safe 路径可能抛出 NPE 并遗留未接管资源；
+  生产 `SimulatedAudioRenderer` 始终报告非空 `Throwable`。后续应在 factory
+  边界统一规范化该输入并增加回归测试。
 - 尚未进行 8 小时稳定性或真实 Android/Wi-Fi 抖动验收。
 
 ## 下一阶段建议
