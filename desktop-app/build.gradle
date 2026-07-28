@@ -26,6 +26,23 @@ application {
 
 test {
 
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags "extended"
+    }
 
+}
+
+tasks.register("desktopExtendedTest", Test) {
+    group = "verification"
+    description = "Runs the extended simulated renderer stability profile."
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform {
+        includeTags "extended"
+    }
+    systemProperty "audiobridge.extendedDurationMinutes",
+            System.getProperty("audiobridge.extendedDurationMinutes", "30")
+    testLogging {
+        showStandardStreams = true
+    }
 }
