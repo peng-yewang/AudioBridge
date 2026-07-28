@@ -289,11 +289,12 @@ public final class SessionManager {
             SessionPublication publication,
             Throwable failure
     ) {
-        ManagedSession managed = publication.defer(failure);
+        Throwable rendererFailure = normalizeRendererFailure(failure);
+        ManagedSession managed = publication.defer(rendererFailure);
         if(managed == null) {
             return;
         }
-        dispatchRendererFailure(managed, failure);
+        dispatchRendererFailure(managed, rendererFailure);
     }
 
     private void dispatchRendererFailure(

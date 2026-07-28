@@ -778,6 +778,50 @@ class SessionManagerTest {
     }
 
     @Test
+    void nullSynchronousFactoryFailureIsNormalizedBeforePublication() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        AtomicReference<AudioPipeline> pipelineReference = new AtomicReference<>();
+        AtomicReference<Throwable> listenerEscape = new AtomicReference<>();
+        SessionManager manager = new SessionManager((sessionId, pipeline, failureListener) -> {
+            pipelineReference.set(pipeline);
+            renderer.observe(pipeline);
+            renderer.attachFailureListener(failureListener);
+            try {
+                failureListener.accept(null);
+            } catch(Throwable escaped) {
+                listenerEscape.set(escaped);
+            }
+            return renderer;
+        });
+        EmbeddedChannel channel = new EmbeddedChannel();
+
+        try {
+            SessionException openFailure = assertThrows(
+                    SessionException.class,
+                    () -> manager.open(channel)
+            );
+            assertEquals("Unknown audio renderer failure", openFailure.getCause().getMessage());
+            assertNull(listenerEscape.get());
+            assertEquals(0, manager.size());
+            assertTrue(renderer.stopCount() >= 1);
+            assertFalse(pipelineReference.get().metrics().running());
+            assertFalse(channel.isOpen());
+
+            CompletableFuture<Void> close = manager.closeAll();
+            assertFalse(close.isDone());
+            renderer.completeTermination();
+            CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+            assertSame(openFailure.getCause(), aggregate.getCause());
+        } finally {
+            renderer.completeTermination();
+            CompletableFuture<Void> cleanup = manager.closeAll();
+            channel.runPendingTasks();
+            cleanup.handle((ignored, failure) -> null).join();
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     void closeAllPreservesStopCloseAndRendererFailuresAndWaitsForDelayedClose() {
         IllegalStateException stopFailure = new IllegalStateException("stop failed");
         IllegalArgumentException closeFailure = new IllegalArgumentException("close failed");
