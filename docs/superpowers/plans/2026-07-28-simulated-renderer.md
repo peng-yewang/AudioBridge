@@ -189,12 +189,12 @@ git commit -m "feat(desktop): define renderer timing and metrics contracts"
 - Create: `desktop-app/src/main/java/io/audiobridge/desktop/audio/renderer/RenderWaitStrategy.java`
 - Create: `desktop-app/src/main/java/io/audiobridge/desktop/audio/renderer/ParkingRenderWaitStrategy.java`
 - Create: `desktop-app/src/main/java/io/audiobridge/desktop/audio/renderer/PcmRenderCycle.java`
-- Create: `desktop-app/src/main/java/io/audiobridge/desktop/audio/renderer/SimulatedAudioRenderer.java`
 - Test: `desktop-app/src/test/java/io/audiobridge/desktop/audio/renderer/SimulatedAudioRendererCycleTest.java`
 
 **Interfaces:**
 - Consumes: Task 1 Pipeline occupancy accessors, `RendererConfig`, `RendererMetrics`
-- Produces: `AudioRenderer.start()`, `stop()`, `termination()`, `metrics()`
+- Produces: the `AudioRenderer.start()`, `stop()`, `termination()`, `metrics()`
+  interface contract implemented by Task 3
 - Produces: package-private `PcmRenderCycle.begin()` and `renderPeriod()` used
   by both the real Renderer loop and deterministic tests
 
@@ -285,7 +285,7 @@ git commit -m "feat(desktop): implement deterministic simulated render cycles"
 ### Task 3: Absolute-deadline thread lifecycle and jitter
 
 **Files:**
-- Modify: `desktop-app/src/main/java/io/audiobridge/desktop/audio/renderer/SimulatedAudioRenderer.java`
+- Create: `desktop-app/src/main/java/io/audiobridge/desktop/audio/renderer/SimulatedAudioRenderer.java`
 - Modify: `desktop-app/src/main/java/io/audiobridge/desktop/audio/renderer/ParkingRenderWaitStrategy.java`
 - Test: `desktop-app/src/test/java/io/audiobridge/desktop/audio/renderer/SimulatedAudioRendererLifecycleTest.java`
 
