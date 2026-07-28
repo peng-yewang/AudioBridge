@@ -18,6 +18,7 @@ public final class ControllableAudioRenderer implements AudioRenderer {
 
     private volatile Consumer<Throwable> failureListener = ignored -> {};
     private volatile RuntimeException startFailure;
+    private volatile RuntimeException stopFailure;
     private volatile AudioPipeline observedPipeline;
     private volatile boolean pipelineRunningAtStart;
 
@@ -36,6 +37,10 @@ public final class ControllableAudioRenderer implements AudioRenderer {
     public CompletableFuture<Void> stop() {
         stopCount.incrementAndGet();
         stopSignal.countDown();
+        RuntimeException failure = stopFailure;
+        if(failure != null) {
+            throw failure;
+        }
         return termination;
     }
 
@@ -81,6 +86,11 @@ public final class ControllableAudioRenderer implements AudioRenderer {
         return this;
     }
 
+    public ControllableAudioRenderer failStopWith(RuntimeException failure) {
+        stopFailure = Objects.requireNonNull(failure, "Stop failure must not be null");
+        return this;
+    }
+
     public void attachFailureListener(Consumer<Throwable> listener) {
         failureListener = Objects.requireNonNull(listener, "Failure listener must not be null");
     }
@@ -91,6 +101,12 @@ public final class ControllableAudioRenderer implements AudioRenderer {
 
     public void completeTermination() {
         termination.complete(null);
+    }
+
+    public void failTermination(Throwable failure) {
+        termination.completeExceptionally(
+                Objects.requireNonNull(failure, "Termination failure must not be null")
+        );
     }
 
     public boolean awaitStop(Duration timeout) throws InterruptedException {

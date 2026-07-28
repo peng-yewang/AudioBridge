@@ -14,16 +14,20 @@ import io.audiobridge.protocol.message.ControlPacket;
 import io.audiobridge.protocol.message.HandshakePacket;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelId;
 import io.netty.handler.codec.CorruptedFrameException;
+import io.netty.util.concurrent.GenericFutureListener;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class SessionManager {
@@ -80,7 +84,7 @@ public final class SessionManager {
                         pipeline,
                         failure -> postRendererFailure(
                                 channel,
-                                sessionReference.get(),
+                                sessionReference,
                                 failure
                         )
                 ),
@@ -162,10 +166,18 @@ public final class SessionManager {
 
     public CompletableFuture<Void> closeAll() {
         ManagedSession[] snapshot = sessions.values().toArray(ManagedSession[]::new);
+        Set<CompletableFuture<Void>> activeTerminations = new HashSet<>(snapshot.length);
+        for(ManagedSession managed : snapshot) {
+            activeTerminations.add(managed.session().rendererTermination());
+        }
         List<CompletableFuture<Void>> completions = new ArrayList<>(
                 rendererTerminations.size() + snapshot.length
         );
-        completions.addAll(rendererTerminations);
+        for(CompletableFuture<Void> termination : rendererTerminations) {
+            if(!activeTerminations.contains(termination)) {
+                completions.add(termination);
+            }
+        }
         for(ManagedSession managed : snapshot) {
             Channel channel = managed.channel();
             CompletableFuture<Void> completion = new CompletableFuture<>();
@@ -204,36 +216,38 @@ public final class SessionManager {
             return;
         }
 
+        Throwable requestFailure = null;
         try {
             session.requestClose();
-            channel.close().addListener(close -> {
-                Throwable closeFailure = close.isSuccess() ? null : close.cause();
-                try {
-                    session.onChannelInactive();
-                } catch(Throwable e) {
-                    if(closeFailure == null) {
-                        closeFailure = e;
-                    } else if(closeFailure != e) {
-                        closeFailure.addSuppressed(e);
-                    }
-                }
-                completeAfterRenderer(session, closeFailure, completion);
-            });
         } catch(Throwable e) {
-            channel.close();
-            completeAfterRenderer(session, e, completion);
+            requestFailure = e;
         }
+
+        ChannelFuture closeFuture;
+        try {
+            closeFuture = channel.close();
+        } catch(Throwable closeInvocationFailure) {
+            completeAfterRenderer(
+                    session,
+                    appendFailure(requestFailure, closeInvocationFailure),
+                    completion
+            );
+            return;
+        }
+        observeCloseAndRenderer(session, closeFuture, requestFailure, completion);
     }
 
     private void postRendererFailure(
             Channel channel,
-            AudioSession session,
+            AtomicReference<AudioSession> sessionReference,
             Throwable failure
     ) {
-        if(session == null) {
-            return;
-        }
-        channel.eventLoop().execute(() -> handleRendererFailure(channel, session, failure));
+        channel.eventLoop().execute(() -> {
+            AudioSession session = sessionReference.get();
+            if(session != null) {
+                handleRendererFailure(channel, session, failure);
+            }
+        });
     }
 
     private void handleRendererFailure(
@@ -263,22 +277,77 @@ public final class SessionManager {
 
     private static void completeAfterRenderer(
             AudioSession session,
-            Throwable closeFailure,
+            Throwable initialFailure,
             CompletableFuture<Void> completion
     ) {
         session.rendererTermination().whenComplete((ignored, rendererFailure) -> {
-            Throwable failure = closeFailure;
-            if(failure == null) {
-                failure = rendererFailure;
-            } else if(rendererFailure != null && failure != rendererFailure) {
-                failure.addSuppressed(rendererFailure);
-            }
-            if(failure == null) {
-                completion.complete(null);
-            } else {
-                completion.completeExceptionally(failure);
-            }
+            complete(completion, appendFailure(initialFailure, rendererFailure));
         });
+    }
+
+    private static void observeCloseAndRenderer(
+            AudioSession session,
+            ChannelFuture closeFuture,
+            Throwable requestFailure,
+            CompletableFuture<Void> completion
+    ) {
+        CompletableFuture<Throwable> channelOutcome = new CompletableFuture<>();
+        CompletableFuture<Throwable> rendererOutcome = new CompletableFuture<>();
+        AtomicReference<Throwable> closeFailures = new AtomicReference<>(requestFailure);
+        AtomicBoolean closeHandled = new AtomicBoolean();
+
+        GenericFutureListener<ChannelFuture> closeListener = close -> {
+            if(!closeHandled.compareAndSet(false, true)) {
+                return;
+            }
+            Throwable failure = appendFailure(
+                    closeFailures.get(),
+                    close.isSuccess() ? null : close.cause()
+            );
+            try {
+                session.onChannelInactive();
+            } catch(Throwable inactiveFailure) {
+                failure = appendFailure(failure, inactiveFailure);
+            }
+            channelOutcome.complete(failure);
+        };
+        try {
+            closeFuture.addListener(closeListener);
+        } catch(Throwable listenerFailure) {
+            closeFailures.updateAndGet(
+                    failure -> appendFailure(failure, listenerFailure)
+            );
+            closeFuture.addListener(closeListener);
+        }
+        session.rendererTermination().whenComplete(
+                (ignored, rendererFailure) -> rendererOutcome.complete(rendererFailure)
+        );
+        channelOutcome.thenCombine(rendererOutcome, SessionManager::appendFailure)
+                .whenComplete((failure, combinationFailure) -> complete(
+                        completion,
+                        appendFailure(failure, combinationFailure)
+                ));
+    }
+
+    private static Throwable appendFailure(Throwable primary, Throwable additional) {
+        if(primary == null) {
+            return additional;
+        }
+        if(additional != null && additional != primary) {
+            primary.addSuppressed(additional);
+        }
+        return primary;
+    }
+
+    private static void complete(
+            CompletableFuture<Void> completion,
+            Throwable failure
+    ) {
+        if(failure == null) {
+            completion.complete(null);
+        } else {
+            completion.completeExceptionally(failure);
+        }
     }
 
     private static AudioRenderer createDefaultRenderer(
