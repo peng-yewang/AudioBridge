@@ -82,6 +82,73 @@ class SessionManagerTest {
     }
 
     @Test
+    void channelInactiveWinningAfterCloseAllSnapshotStillReportsRendererFailure() {
+        IllegalStateException rendererFailure =
+                new IllegalStateException("renderer termination failed");
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = new SessionManager(factory(renderer));
+        EmbeddedChannel channel = new EmbeddedChannel();
+        AudioSession session = manager.open(channel);
+
+        CompletableFuture<Void> close = manager.closeAll();
+        manager.channelInactive(channel.id());
+        channel.runPendingTasks();
+
+        try {
+            assertEquals(SessionState.CLOSED, session.state());
+            assertEquals(0, manager.size());
+            assertFalse(close.isDone());
+
+            renderer.failTermination(rendererFailure);
+            CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+            assertSame(rendererFailure, aggregate.getCause());
+        } finally {
+            renderer.completeTermination();
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void concurrentCloseAllCallsShareOneDelayedChannelFailure() {
+        IllegalArgumentException closeFailure = new IllegalArgumentException("close failed");
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = new SessionManager(factory(renderer));
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        AudioSession session = manager.open(boundary.channel());
+
+        CompletableFuture<Void> first = manager.closeAll();
+        CompletableFuture<Void> second = manager.closeAll();
+        boundary.runPendingTasks();
+
+        try {
+            assertEquals(1, boundary.closeCount());
+            assertFalse(first.isDone());
+            assertFalse(second.isDone());
+
+            renderer.completeTermination();
+            assertFalse(first.isDone());
+            assertFalse(second.isDone());
+
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            CompletionException firstFailure = assertThrows(CompletionException.class, first::join);
+            CompletionException secondFailure = assertThrows(
+                    CompletionException.class,
+                    second::join
+            );
+
+            assertSame(closeFailure, firstFailure.getCause());
+            assertSame(closeFailure, secondFailure.getCause());
+            assertEquals(SessionState.CLOSED, session.state());
+        } finally {
+            renderer.completeTermination();
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            boundary.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     void multipleSessionsTerminateIndependentlyBeforeCloseAllCompletes() {
         ControllableAudioRenderer firstRenderer = new ControllableAudioRenderer();
         ControllableAudioRenderer secondRenderer = new ControllableAudioRenderer();
@@ -351,7 +418,7 @@ class SessionManagerTest {
         }
 
         private void failClose(Throwable failure) {
-            closeFuture.setFailure(failure);
+            closeFuture.tryFailure(failure);
         }
 
         private void runPendingTasks() {

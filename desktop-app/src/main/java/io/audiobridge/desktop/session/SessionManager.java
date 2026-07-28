@@ -20,7 +20,6 @@ import io.netty.handler.codec.CorruptedFrameException;
 import io.netty.util.concurrent.GenericFutureListener;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -35,7 +34,7 @@ public final class SessionManager {
 
     private final ConcurrentHashMap<ChannelId, ManagedSession> sessions =
             new ConcurrentHashMap<>();
-    private final Set<CompletableFuture<Void>> rendererTerminations =
+    private final Set<CompletableFuture<Void>> terminatingSessions =
             ConcurrentHashMap.newKeySet();
     private final int pipelineCapacityBytes;
     private final AudioRendererFactory rendererFactory;
@@ -92,7 +91,6 @@ public final class SessionManager {
         );
         AudioSession session = new AudioSession(sessionId, pipeline, renderer);
         sessionReference.set(session);
-        trackRendererTermination(session.rendererTermination());
         ManagedSession managed = new ManagedSession(channel, session);
         ManagedSession existing = sessions.putIfAbsent(channel.id(), managed);
         if(existing != null) {
@@ -128,11 +126,26 @@ public final class SessionManager {
         if(channelId == null) {
             return;
         }
-        ManagedSession managed = sessions.remove(channelId);
-        if(managed != null) {
-            managed.session().onChannelInactive();
-            trackRendererTermination(managed.session().rendererTermination());
+        ManagedSession managed = sessions.get(channelId);
+        if(managed == null) {
+            return;
         }
+        trackShutdown(managed);
+        if(!sessions.remove(channelId, managed) || !managed.beginShutdown()) {
+            return;
+        }
+
+        Throwable inactiveFailure = null;
+        try {
+            managed.session().onChannelInactive();
+        } catch(Throwable failure) {
+            inactiveFailure = failure;
+        }
+        completeAfterRenderer(
+                managed.session(),
+                inactiveFailure,
+                managed.shutdownCompletion()
+        );
     }
 
     public void fail(ChannelId channelId, Throwable cause) {
@@ -166,24 +179,16 @@ public final class SessionManager {
 
     public CompletableFuture<Void> closeAll() {
         ManagedSession[] snapshot = sessions.values().toArray(ManagedSession[]::new);
-        Set<CompletableFuture<Void>> activeTerminations = new HashSet<>(snapshot.length);
-        for(ManagedSession managed : snapshot) {
-            activeTerminations.add(managed.session().rendererTermination());
-        }
         List<CompletableFuture<Void>> completions = new ArrayList<>(
-                rendererTerminations.size() + snapshot.length
+                terminatingSessions.size() + snapshot.length
         );
-        for(CompletableFuture<Void> termination : rendererTerminations) {
-            if(!activeTerminations.contains(termination)) {
-                completions.add(termination);
-            }
-        }
+        completions.addAll(terminatingSessions);
         for(ManagedSession managed : snapshot) {
             Channel channel = managed.channel();
-            CompletableFuture<Void> completion = new CompletableFuture<>();
+            CompletableFuture<Void> completion = trackShutdown(managed);
             completions.add(completion);
             try {
-                channel.eventLoop().execute(() -> closeManaged(managed, completion));
+                channel.eventLoop().execute(() -> closeManaged(managed));
             } catch(RuntimeException e) {
                 completion.completeExceptionally(e);
             }
@@ -205,14 +210,11 @@ public final class SessionManager {
         return managed;
     }
 
-    private void closeManaged(
-            ManagedSession managed,
-            CompletableFuture<Void> completion
-    ) {
+    private void closeManaged(ManagedSession managed) {
         Channel channel = managed.channel();
         AudioSession session = managed.session();
-        if(!sessions.remove(channel.id(), managed)) {
-            completion.complete(null);
+        trackShutdown(managed);
+        if(!sessions.remove(channel.id(), managed) || !managed.beginShutdown()) {
             return;
         }
 
@@ -230,11 +232,16 @@ public final class SessionManager {
             completeAfterRenderer(
                     session,
                     appendFailure(requestFailure, closeInvocationFailure),
-                    completion
+                    managed.shutdownCompletion()
             );
             return;
         }
-        observeCloseAndRenderer(session, closeFuture, requestFailure, completion);
+        observeCloseAndRenderer(
+                session,
+                closeFuture,
+                requestFailure,
+                managed.shutdownCompletion()
+        );
     }
 
     private void postRendererFailure(
@@ -269,10 +276,14 @@ public final class SessionManager {
         channel.close();
     }
 
-    private void trackRendererTermination(CompletableFuture<Void> termination) {
-        if(rendererTerminations.add(termination)) {
-            termination.whenComplete((ignored, failure) -> rendererTerminations.remove(termination));
+    private CompletableFuture<Void> trackShutdown(ManagedSession managed) {
+        CompletableFuture<Void> completion = managed.shutdownCompletion();
+        if(terminatingSessions.add(completion)) {
+            completion.whenComplete(
+                    (ignored, failure) -> terminatingSessions.remove(completion)
+            );
         }
+        return completion;
     }
 
     private static void completeAfterRenderer(
@@ -365,6 +376,31 @@ public final class SessionManager {
         );
     }
 
-    private record ManagedSession(Channel channel, AudioSession session) {
+    private static final class ManagedSession {
+        private final Channel channel;
+        private final AudioSession session;
+        private final AtomicBoolean shutdownStarted = new AtomicBoolean();
+        private final CompletableFuture<Void> shutdownCompletion = new CompletableFuture<>();
+
+        private ManagedSession(Channel channel, AudioSession session) {
+            this.channel = channel;
+            this.session = session;
+        }
+
+        private Channel channel() {
+            return channel;
+        }
+
+        private AudioSession session() {
+            return session;
+        }
+
+        private boolean beginShutdown() {
+            return shutdownStarted.compareAndSet(false, true);
+        }
+
+        private CompletableFuture<Void> shutdownCompletion() {
+            return shutdownCompletion;
+        }
     }
 }
