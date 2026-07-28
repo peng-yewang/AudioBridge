@@ -27,7 +27,7 @@ final class ParkingRenderWaitStrategy implements RenderWaitStrategy {
                 stopRequested,
                 "Stop signal must not be null"
         );
-        while(!checkedStop.getAsBoolean()) {
+        while(!Thread.currentThread().isInterrupted() && !checkedStop.getAsBoolean()) {
             long remainingNanos = deadlineNanos - checkedClock.nanoTime();
             if(remainingNanos <= 0) {
                 return;
