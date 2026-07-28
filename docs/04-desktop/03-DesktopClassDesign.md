@@ -54,15 +54,22 @@ client Session shutdown to `SessionManager`, and then stops the EventLoops.
 `AudioChannelHandler` per Channel. The handler remains a packet router:
 
 ```text
-HANDSHAKE -> AudioSession -> Pipeline/Renderer start
+HANDSHAKE -> AudioSession decision -> HANDSHAKE_RESPONSE write
 AUDIO     -> AudioSession -> AudioPipeline
 HEARTBEAT -> AudioSession activity
 CONTROL   -> AudioSession control policy
 ```
 
-It creates the Session on activation, removes it on inactivity, and marks then
-closes failed Channels. It never accesses an audio device and does not wait for
-Renderer termination.
+It creates the Session on activation and removes it on inactivity. For an
+accepted handshake it enters `READY`, `writeAndFlush`es `ACCEPTED`, and leaves
+the Channel open. For `UNSUPPORTED_AUDIO_FORMAT`, `INVALID_STATE`, or
+`SERVER_ERROR`, the `AudioSession` is `FAILED` and its components are stopped;
+the handler flushes that response and attaches a CLOSE listener to the write
+future. It owns only routing, response serialization inputs, and Channel future
+listeners: it never waits, joins, calls `PcmOutput`, or accesses an audio
+device. Malformed/unknown-version frames are decoder failures and get no
+response. `channelInactive` removes the Session and lets Renderer cleanup
+complete asynchronously.
 
 ## 3. Session ownership and shutdown
 
@@ -164,6 +171,6 @@ Netty EventLoop -> SessionManager -> AudioSession -> AudioPipeline -> PcmRingBuf
 ## 7. Deferred classes and capabilities
 
 `WasapiOutput`/native client/device enumeration, JavaFX UI, Android capture and
-sender, UDP Discovery, HandshakeResponse, heartbeat scheduling/timeout, and
-automatic reconnection are deliberately absent. AudioBridge Protocol v1 is not
-frozen, and this milestone makes no wire-protocol change.
+sender, UDP Discovery, DISCONNECT, heartbeat acknowledgement/timeout, and
+automatic reconnection are deliberately absent. `HANDSHAKE_RESPONSE` is
+implemented as the Android baseline; Protocol v1 is otherwise not frozen.

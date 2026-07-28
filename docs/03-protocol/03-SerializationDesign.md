@@ -1,50 +1,34 @@
 # AudioBridge Serialization Design
 
-> Last audited: 2026-07-27
+> Last audited: 2026-07-28
 
 ## Components
 
-- `PacketEncoder extends MessageToByteEncoder<Packet>` writes one complete big-endian frame.
-- `PacketDecoder extends ByteToMessageDecoder` accumulates a TCP byte stream and emits zero or more complete packets.
+- `PacketEncoder extends MessageToByteEncoder<Packet>` writes one big-endian frame.
+- `PacketDecoder extends ByteToMessageDecoder` accumulates a TCP stream and emits complete packets.
 
-The current implementation performs length-field framing directly in `PacketDecoder`; it does not install a separate Netty `LengthFieldBasedFrameDecoder`.
+The implementation frames directly in `PacketDecoder`; it does not install a separate `LengthFieldBasedFrameDecoder`.
 
 ## Encoding
 
-Before writing the header, the encoder derives the exact payload length from the concrete implemented packet type:
+The encoder derives payload length from one of five implemented packet models:
 
-1. AUDIO: `11 + pcmData.length`
-2. HANDSHAKE: `6`
-3. HEARTBEAT: `0`
-4. CONTROL: `1`
+| Packet | Derived payload length |
+|---|---:|
+| AUDIO | `11 + pcmData.length` |
+| HANDSHAKE | `6` |
+| HANDSHAKE_RESPONSE | `15` |
+| HEARTBEAT | `0` |
+| CONTROL | `1` |
 
-The derived value must equal `packet.header().payloadLength()`. Unsupported packet classes are rejected instead of emitting a header-only or ambiguous frame.
+The derived value must equal `packet.header().payloadLength()`. Unsupported classes are rejected rather than emitting an ambiguous frame. `HANDSHAKE_RESPONSE` serializes its fixed 15-byte payload: request sequence, status, then canonical `48000/2/16` format.
 
-## Streaming decode
+## Streaming decode and errors
 
-The decoder:
+The decoder waits for 24 header bytes, validates Magic/version/type/length, waits for the declared complete frame, parses a slice limited to that payload, requires the slice be fully consumed, and repeats for further buffered frames. This handles TCP half/sticky packets and prevents an inner length from entering a following frame.
 
-1. waits for all 24 header bytes without changing `readerIndex`;
-2. validates Magic, version, type, and `payloadLength`;
-3. waits for `24 + payloadLength` bytes;
-4. advances once and creates a slice limited to exactly the declared payload;
-5. validates the message-specific fixed fields and consumes the entire slice;
-6. emits the packet, then repeats while another complete frame is buffered.
-
-This handles both TCP half packets and sticky packets. The payload slice prevents a corrupt inner length from reading into a following frame.
-
-## Error handling
-
-Malformed input raises Netty `CorruptedFrameException`. Because the protocol has no escape framing or checksum with which to find a trustworthy next boundary, the desktop channel handler closes that connection. Maximum-length checks occur before allocation.
+Malformed input raises `CorruptedFrameException` and the handler closes the connection. Invalid/malformed frames and unsupported wire versions receive no response: `HANDSHAKE_RESPONSE` is created only after a decoded version-1 `HANDSHAKE` reaches the Desktop session decision. Maximum-length checks occur before allocation.
 
 ## Test contract
 
-Protocol tests exercise real Netty `EmbeddedChannel` pipelines for:
-
-- Packet -> Encoder -> bytes -> Decoder -> Packet for every implemented type
-- actual Audio encoded size and declared payload length
-- TCP half packet and sticky packet behavior
-- invalid Magic and version
-- negative and oversized `payloadLength`
-- fixed-length trailing bytes and Audio inner-length mismatch
-- reserved unimplemented message types
+Protocol tests use Netty `EmbeddedChannel` pipelines for all five packet models, Audio size/length, half and sticky frames, invalid Magic/version, invalid lengths, trailing/fixed-field errors, Audio mismatch, reserved types, and canonical handshake-response vectors. The four fixed statuses and literal 39-byte vectors live at `protocol/src/test/resources/golden/handshake-v1.properties`.

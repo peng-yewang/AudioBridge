@@ -1,11 +1,9 @@
 # AudioBridge Packet Structure
 
 > Wire version: `1`
-> Last audited: 2026-07-27
+> Last audited: 2026-07-28
 
-## Binary layout
-
-All values are big-endian except the PCM samples inside `pcmData`, which are currently signed 16-bit little-endian audio samples.
+All values are big-endian except PCM samples, which are signed 16-bit little-endian.
 
 ```text
 0               2 3 4               12              20              24
@@ -16,7 +14,7 @@ All values are big-endian except the PCM samples inside `pcmData`, which are cur
 +-----------------------------------------------------------------------+
 ```
 
-The header is exactly 24 bytes. `payloadLength` counts every byte after the header, including message-specific metadata such as Audio's sample rate and `pcmLength` field.
+The header is 24 bytes. `payloadLength` counts every byte after it.
 
 ## Size limits
 
@@ -27,19 +25,34 @@ The header is exactly 24 bytes. `payloadLength` counts every byte after the head
 | Payload | 65,512 bytes |
 | Audio PCM data | 65,501 bytes (`65512 - 11`) |
 
-Negative lengths and values above the payload limit are invalid immediately; the decoder does not wait for those payloads or allocate from them.
+Negative or oversize lengths are invalid before allocation.
 
 ## Implemented payload sizes
 
-| Packet | Payload length |
-|---|---:|
-| HANDSHAKE | 6 |
-| AUDIO | `11 + pcmData.length` |
-| HEARTBEAT | 0 |
-| CONTROL | 1 |
+| Packet | Direction | Payload length |
+|---|---|---:|
+| HANDSHAKE | Android-to-Desktop | 6 |
+| HANDSHAKE_RESPONSE | Desktop-to-Android | 15 |
+| AUDIO | Android-to-Desktop | `11 + pcmData.length` |
+| HEARTBEAT | Android-to-Desktop | 0 |
+| CONTROL | Android-to-Desktop | 1 |
 
-`DISCOVERY` and `DISCONNECT` type values are reserved but have no payload model or codec yet.
+`DISCOVERY` and `DISCONNECT` remain reserved without a payload model or codec.
+
+## HANDSHAKE_RESPONSE (`0x07`) layout
+
+This implemented Desktop-to-Android message has a 15-byte payload and a 39-byte complete frame.
+
+| Frame offset | Payload offset | Size | Field | Value |
+|---:|---:|---:|---|---|
+| 24 | 0 | 8 | requestSequence | Original `HANDSHAKE` header sequence |
+| 32 | 8 | 1 | status | `00` ACCEPTED; `01` UNSUPPORTED_AUDIO_FORMAT; `02` INVALID_STATE; `03` SERVER_ERROR |
+| 33 | 9 | 4 | serverSampleRate | `48000` |
+| 37 | 13 | 1 | serverChannels | `2` |
+| 38 | 14 | 1 | serverBitDepth | `16` |
+
+The header uses version `1`, type `0x07`, and payload length `15`. Encoder/decoder reject non-canonical response formats and non-15-byte response payloads. Golden frames are at `protocol/src/test/resources/golden/handshake-v1.properties`.
 
 ## Java contract
 
-`PacketHeader` owns the shared constants and validates constructed payload lengths. `PacketEncoder` independently derives the number of bytes it will write and rejects a header/encoded-length mismatch. `PacketDecoder` slices exactly one declared payload before message parsing, so a malformed message cannot consume fields from the next TCP frame.
+`PacketHeader` owns common constants and validates constructed payload length. `PacketEncoder` derives the written payload length and rejects a mismatch. `PacketDecoder` slices exactly one payload before parsing so malformed data cannot consume a following TCP frame.
