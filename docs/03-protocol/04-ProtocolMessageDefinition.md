@@ -19,13 +19,13 @@ The request establishes sender PCM format. A decoded version-1 request leads to 
 
 Desktop-to-Android, payload length 15 and complete frame length 39:
 
-| Frame offset | Field | Size | Value |
-|---:|---|---:|---|
-| 24 | requestSequence | 8 | Triggering request header sequence |
-| 32 | status | 1 | `0x00` ACCEPTED; `0x01` UNSUPPORTED_AUDIO_FORMAT; `0x02` INVALID_STATE; `0x03` SERVER_ERROR |
-| 33 | serverSampleRate | 4 | `48000` |
-| 37 | serverChannels | 1 | `2` |
-| 38 | serverBitDepth | 1 | `16` |
+| Frame offset | Field | Wire type | Size | Value |
+|---:|---|---|---:|---|
+| 24 | requestSequence | `u64` | 8 | Triggering request header sequence |
+| 32 | status | `u8` | 1 | `0x00` ACCEPTED; `0x01` UNSUPPORTED_AUDIO_FORMAT; `0x02` INVALID_STATE; `0x03` SERVER_ERROR |
+| 33 | serverSampleRate | `i32` | 4 | `48000` |
+| 37 | serverChannels | `u8` | 1 | `2` |
+| 38 | serverBitDepth | `u8` | 1 | `16` |
 
 On `ACCEPTED`, the Desktop enters `READY`, flushes the response, and keeps TCP open. Every rejection stops session components, enters `FAILED`, flushes its response, then closes from the write future listener. Client-to-Desktop `HANDSHAKE_RESPONSE` is a protocol error. Malformed frames and unsupported wire versions are decoder failures and receive no response. Canonical vectors: `protocol/src/test/resources/golden/handshake-v1.properties`.
 

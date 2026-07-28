@@ -43,13 +43,13 @@ Negative or oversize lengths are invalid before allocation.
 
 This implemented Desktop-to-Android message has a 15-byte payload and a 39-byte complete frame.
 
-| Frame offset | Payload offset | Size | Field | Value |
-|---:|---:|---:|---|---|
-| 24 | 0 | 8 | requestSequence | Original `HANDSHAKE` header sequence |
-| 32 | 8 | 1 | status | `00` ACCEPTED; `01` UNSUPPORTED_AUDIO_FORMAT; `02` INVALID_STATE; `03` SERVER_ERROR |
-| 33 | 9 | 4 | serverSampleRate | `48000` |
-| 37 | 13 | 1 | serverChannels | `2` |
-| 38 | 14 | 1 | serverBitDepth | `16` |
+| Frame offset | Payload offset | Size | Field | Wire type | Value |
+|---:|---:|---:|---|---|---|
+| 24 | 0 | 8 | requestSequence | `u64` | Original `HANDSHAKE` header sequence |
+| 32 | 8 | 1 | status | `u8` | `00` ACCEPTED; `01` UNSUPPORTED_AUDIO_FORMAT; `02` INVALID_STATE; `03` SERVER_ERROR |
+| 33 | 9 | 4 | serverSampleRate | `i32` | `48000` |
+| 37 | 13 | 1 | serverChannels | `u8` | `2` |
+| 38 | 14 | 1 | serverBitDepth | `u8` | `16` |
 
 The header uses version `1`, type `0x07`, and payload length `15`. Encoder/decoder reject non-canonical response formats and non-15-byte response payloads. Golden frames are at `protocol/src/test/resources/golden/handshake-v1.properties`.
 

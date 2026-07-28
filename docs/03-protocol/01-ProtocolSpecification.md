@@ -55,13 +55,13 @@ The Android-to-Desktop payload is `sampleRate:i32 | channels:u8 | bitDepth:u8`. 
 
 The Desktop-to-Android response is exactly 15 bytes; its complete frame is exactly 39 bytes.
 
-| Frame offset | Size | Field | Required value / meaning |
-|---:|---:|---|---|
-| 24 | 8 | requestSequence | Sequence from triggering `HANDSHAKE` |
-| 32 | 1 | status | Fixed status below |
-| 33 | 4 | serverSampleRate | `48000` |
-| 37 | 1 | serverChannels | `2` |
-| 38 | 1 | serverBitDepth | `16` |
+| Frame offset | Size | Field | Wire type | Required value / meaning |
+|---:|---:|---|---|---|
+| 24 | 8 | requestSequence | `u64` | Sequence from triggering `HANDSHAKE` |
+| 32 | 1 | status | `u8` | Fixed status below |
+| 33 | 4 | serverSampleRate | `i32` | `48000` |
+| 37 | 1 | serverChannels | `u8` | `2` |
+| 38 | 1 | serverBitDepth | `u8` | `16` |
 
 | Value | Status | Desktop action |
 |---:|---|---|

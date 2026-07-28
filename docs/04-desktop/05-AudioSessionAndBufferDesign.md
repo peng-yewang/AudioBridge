@@ -7,9 +7,9 @@
 
 ## 1. Scope
 
-This phase adds the Desktop session state machine and the bounded PCM receive
-pipeline. It does not add JavaFX, JNA, WASAPI, Android, UDP discovery, a jitter
-buffer, or a new wire-protocol message.
+This phase adds the Desktop session state machine, bounded PCM receive pipeline,
+and the Desktop-to-Android `HANDSHAKE_RESPONSE` message. It does not add JavaFX,
+JNA, WASAPI, Android capture, UDP discovery, or a jitter buffer.
 
 The network layer routes decoded packets only. It never performs audio-device
 operations, and the future audio renderer consumes PCM through the bounded
@@ -225,5 +225,5 @@ It permits frames explicitly lost to overflow or contention but rejects
 misalignment, partial frames, torn frame patterns, deadlock, or data corruption.
 A finite timeout prevents a failed concurrency test from hanging the build.
 
-No protocol message is changed in this phase, so the existing protocol codec
-round-trip suite remains the compatibility gate.
+The protocol codec round-trip suite, including canonical handshake-response
+golden vectors, remains the compatibility gate for this phase.
