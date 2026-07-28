@@ -1,8 +1,10 @@
 # AudioBridge Desktop Module Design
 
-> Version: v1.0  
-> Platform: Windows  
+> Version: v1.0
+> Platform: Windows
 > Runtime: Java 21
+
+> This is a target module design. JavaFX, audio, native, configuration and most session components are not implemented yet; see `docs/00-project/01-CurrentStatus.md`.
 
 
 # 1. Overview

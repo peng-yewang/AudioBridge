@@ -3,6 +3,12 @@ package io.audiobridge.protocol;
 
 public class PacketHeader {
 
+    public static final int HEADER_SIZE = 24;
+
+    public static final int MAX_FRAME_LENGTH = 64 * 1024;
+
+    public static final int MAX_PAYLOAD_LENGTH = MAX_FRAME_LENGTH - HEADER_SIZE;
+
 
     public static final short MAGIC =
             (short)0xAB55;
@@ -37,6 +43,23 @@ public class PacketHeader {
             long timestamp,
             int payloadLength
     ){
+
+        if(type == null){
+
+            throw new IllegalArgumentException("Packet type must not be null");
+
+        }
+
+        if(payloadLength < 0 || payloadLength > MAX_PAYLOAD_LENGTH){
+
+            throw new IllegalArgumentException(
+                    "Payload length must be between 0 and "
+                            + MAX_PAYLOAD_LENGTH
+                            + ": "
+                            + payloadLength
+            );
+
+        }
 
         this.magic = MAGIC;
 

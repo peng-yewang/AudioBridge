@@ -1,558 +1,94 @@
 # AudioBridge Protocol Specification
 
-> Version: v1.0  
-> Status: Draft  
-> Last Updated: 2026-07-22
+> Version: v1.0 draft
+> Wire version: `1`
+> Last audited: 2026-07-27
 
+## 1. Scope
 
-# 1. Overview
+AudioBridge v1 uses TCP for session messages. UDP discovery is an architectural target but is not implemented. Only `HANDSHAKE`, `AUDIO`, `HEARTBEAT`, and `CONTROL` currently have packet models and codecs.
 
+## 2. Byte order and frame
 
-This document defines the communication protocol used by AudioBridge.
+All integers use big-endian byte order. A TCP frame is:
 
-
-The protocol is responsible for communication between:
-
-
-```
-Android Sender
-
-        |
-
-        |
-
-Desktop Receiver
+```text
+24-byte header + payloadLength bytes of payload
 ```
 
+`payloadLength` is the complete message-body length after the header. It never includes the 24-byte header. The maximum complete frame is 65,536 bytes, so the maximum payload is 65,512 bytes.
 
-The protocol supports:
+## 3. Header
 
+| Offset | Size | Field | Meaning |
+|---:|---:|---|---|
+| 0 | 2 | Magic | `0xAB55` |
+| 2 | 1 | Version | `1` |
+| 3 | 1 | Type | Packet type |
+| 4 | 8 | Sequence | Sender-assigned packet sequence |
+| 12 | 8 | Timestamp | Sender timestamp in microseconds |
+| 20 | 4 | Payload Length | Entire payload size, `0..65512` |
 
-- Device discovery
-- Connection handshake
-- Audio streaming
-- Heartbeat
-- Control command
-- Session termination
+## 4. Packet types
 
+| Value | Name | Codec status |
+|---:|---|---|
+| `0x01` | DISCOVERY | Reserved; not implemented |
+| `0x02` | HANDSHAKE | Implemented |
+| `0x03` | AUDIO | Implemented |
+| `0x04` | HEARTBEAT | Implemented |
+| `0x05` | CONTROL | Implemented |
+| `0x06` | DISCONNECT | Reserved; not implemented |
 
----
+Reserved is not equivalent to supported: receiving `DISCOVERY` or `DISCONNECT` on the current TCP codec is a protocol error.
 
-# 2. Design Goals
+## 5. Implemented payloads
 
+### HANDSHAKE
 
-The protocol must provide:
+Exactly 6 bytes:
 
+| Field | Size |
+|---|---:|
+| sampleRate | 4 |
+| channels | 1 |
+| bitDepth | 1 |
 
-- Low overhead
-- Easy serialization
-- Version compatibility
-- Debugging capability
-- Future extensibility
+The current packet represents the initial audio format. Handshake response status, capability flags and negotiation are not implemented.
 
+### AUDIO
 
----
+Exactly `11 + pcmLength` bytes:
 
-# 3. Communication Model
+| Field | Size |
+|---|---:|
+| sampleRate | 4 |
+| channels | 1 |
+| frameDuration (milliseconds) | 2 |
+| pcmLength | 4 |
+| pcmData | `pcmLength` |
 
+For the default 48 kHz, stereo, signed 16-bit little-endian PCM format and a 20 ms frame, `pcmLength` is 3,840 and `payloadLength` is 3,851. The complete TCP frame is 3,875 bytes.
 
-AudioBridge uses:
+### HEARTBEAT
 
+Zero payload bytes. Its sequence and microsecond timestamp use the common header.
 
-## Discovery
+### CONTROL
 
-Protocol:
+Exactly one command byte:
 
-```
-UDP Broadcast
-```
+| Value | Command |
+|---:|---|
+| 1 | START |
+| 2 | STOP |
+| 3 | PAUSE |
+| 4 | RESUME |
 
+## 6. TCP stream behavior
 
-Purpose:
+TCP does not preserve write boundaries. The decoder retains an incomplete header or payload until the complete frame arrives and emits every complete frame available in a combined read. No payload bytes from one frame may be read as another frame's fields.
 
-Find available receivers.
+## 7. Validation and connection policy
 
-
----
-
-## Session Communication
-
-
-Protocol:
-
-```
-TCP
-```
-
-
-Purpose:
-
-- Control
-- Audio
-- Heartbeat
-
-
----
-
-# 4. Packet Structure
-
-
-All messages use the same packet format.
-
-
-```
-+----------------+
-| Header         |
-+----------------+
-| Payload        |
-+----------------+
-
-```
-
-
----
-
-# 5. Packet Header
-
-
-Header size:
-
-```
-24 bytes
-```
-
-
-Structure:
-
-
-| Field | Size | Description |
-|-|-|-|
-| Magic | 2 byte | Protocol identifier |
-| Version | 1 byte | Protocol version |
-| Type | 1 byte | Packet type |
-| Sequence | 8 byte | Packet sequence |
-| Timestamp | 8 byte | Microsecond timestamp |
-| Payload Length | 4 byte | Payload size |
-
-
----
-
-# 6. Magic
-
-
-Magic identifies AudioBridge packets.
-
-
-Value:
-
-
-```
-0xAB55
-```
-
-
-Purpose:
-
-
-Prevent invalid packet processing.
-
-
----
-
-# 7. Version
-
-
-Current:
-
-
-```
-1
-```
-
-
-Future versions may introduce:
-
-
-```
-2
-3
-...
-```
-
-
-Receiver should reject unsupported versions.
-
-
----
-
-# 8. Packet Type
-
-
-Packet type definition:
-
-
-| Value | Name | Description |
-|-|-|-|
-|0x01|DISCOVERY|Device discovery|
-|0x02|HANDSHAKE|Session initialization|
-|0x03|AUDIO|PCM data|
-|0x04|HEARTBEAT|Keep alive|
-|0x05|CONTROL|Command|
-|0x06|DISCONNECT|Close session|
-
-
----
-
-# 9. Discovery Packet
-
-
-## Request
-
-
-Type:
-
-
-```
-DISCOVERY
-```
-
-
-Payload:
-
-
-```
-deviceName
-
-clientVersion
-
-```
-
-
----
-
-## Response
-
-
-Payload:
-
-
-```
-deviceId
-
-deviceName
-
-ip
-
-port
-
-version
-
-```
-
-
----
-
-# 10. Handshake Packet
-
-
-Purpose:
-
-
-Negotiate session parameters.
-
-
-Request:
-
-
-```
-clientVersion
-
-sampleRate
-
-channels
-
-bitDepth
-
-```
-
-
-Response:
-
-
-```
-accepted
-
-serverVersion
-
-capabilities
-
-```
-
-
----
-
-# 11. Audio Packet
-
-
-Audio packet is the most frequent packet.
-
-
-Structure:
-
-
-```
-Header
-
-+
-
-AudioPayload
-
-```
-
-
-Payload:
-
-
-```
-PCM bytes
-
-```
-
-
----
-
-# 12. Audio Parameters
-
-
-Default:
-
-
-| Parameter | Value |
-|-|-|
-| Encoding | PCM |
-| Sample Rate | 48000Hz |
-| Channels | 2 |
-| Bit Depth |16bit |
-
-
----
-
-# 13. Audio Packet Example
-
-
-Frame:
-
-
-```
-Sequence:
-
-10001
-
-
-Timestamp:
-
-123456789
-
-
-Payload:
-
-3840 bytes PCM
-
-```
-
-
----
-
-# 14. Heartbeat Packet
-
-
-Purpose:
-
-
-Detect connection status.
-
-
-Request:
-
-
-```
-HEARTBEAT
-
-```
-
-
-Response:
-
-
-```
-HEARTBEAT_ACK
-
-```
-
-
----
-
-# 15. Control Packet
-
-
-Control packet handles commands.
-
-
-Commands:
-
-
-|Command|Description|
-|-|-|
-|START|Start playback|
-|STOP|Stop playback|
-|PAUSE|Pause|
-|RESUME|Resume|
-
-
----
-
-# 16. Disconnect Packet
-
-
-Purpose:
-
-
-Graceful session close.
-
-
-Payload:
-
-
-```
-reason
-
-```
-
-
----
-
-# 17. Sequence Number
-
-
-Each packet has sequence.
-
-
-Purpose:
-
-
-- Debugging
-- Statistics
-- Detect abnormal order
-
-
-Example:
-
-
-```
-100
-
-101
-
-102
-
-```
-
-
----
-
-# 18. Timestamp
-
-
-Timestamp generated by sender.
-
-
-Unit:
-
-
-```
-microsecond
-```
-
-
-Purpose:
-
-
-- Latency measurement
-- Synchronization
-
-
----
-
-# 19. Error Handling
-
-
-Invalid packet:
-
-
-Action:
-
-
-```
-Discard
-
-+
-
-Log
-
-```
-
-
-Unsupported version:
-
-
-```
-Close connection
-
-```
-
-
----
-
-# 20. Extension Strategy
-
-
-Future packet types:
-
-
-```
-0x07 CODEC_NEGOTIATION
-
-0x08 DEVICE_SYNC
-
-0x09 MULTI_CHANNEL
-
-```
-
-
-Receiver must ignore unknown packet types safely.
-
-
----
-
-# 21. Security
-
-
-Version 1.0:
-
-LAN trusted environment.
-
-
-Future:
-
-
-- TLS
-- Authentication
-- Encryption
-
-
----
-
-# End
-
-
-This document defines AudioBridge Protocol v1.0.
+The decoder rejects invalid Magic, unsupported version, unknown or reserved packet type, negative/oversized payload length, incorrect fixed payload length, unknown control command, and mismatched Audio `pcmLength`. These errors make stream resynchronization ambiguous, so the desktop pipeline closes the connection.

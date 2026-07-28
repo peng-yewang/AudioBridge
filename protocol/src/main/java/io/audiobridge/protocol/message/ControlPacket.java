@@ -4,7 +4,7 @@ package io.audiobridge.protocol.message;
 import io.audiobridge.protocol.*;
 
 
-public class ControlPacket 
+public class ControlPacket
         implements Packet {
 
 
@@ -78,6 +78,25 @@ public class ControlPacket
         public int value(){
 
             return value;
+
+        }
+
+
+        public static ControlCommand from(byte value){
+
+            for(ControlCommand command : values()){
+
+                if(command.value == (value & 0xFF)){
+
+                    return command;
+
+                }
+
+            }
+
+            throw new IllegalArgumentException(
+                    "Unknown control command: " + (value & 0xFF)
+            );
 
         }
 

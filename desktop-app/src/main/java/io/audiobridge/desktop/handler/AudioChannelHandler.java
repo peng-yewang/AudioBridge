@@ -45,7 +45,7 @@ public class AudioChannelHandler
     @Override
     public void channelActive(
             ChannelHandlerContext ctx
-    ){
+    ) throws Exception{
 
 
         sessionId =
@@ -64,6 +64,8 @@ public class AudioChannelHandler
                 "Client connected:"
                         + sessionId
         );
+
+        super.channelActive(ctx);
 
 
     }
@@ -95,12 +97,30 @@ public class AudioChannelHandler
     @Override
     public void channelInactive(
             ChannelHandlerContext ctx
-    ){
+    ) throws Exception{
 
 
         sessionManager.remove(
                 sessionId
         );
+
+        super.channelInactive(ctx);
+
+    }
+
+
+    @Override
+    public void exceptionCaught(
+            ChannelHandlerContext ctx,
+            Throwable cause
+    ){
+
+        System.err.println(
+                "Closing client after pipeline failure: "
+                        + cause.getMessage()
+        );
+
+        ctx.close();
 
 
     }

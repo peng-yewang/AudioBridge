@@ -8,10 +8,12 @@ import io.audiobridge.protocol.message.*;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToByteEncoder;
+import io.netty.handler.codec.EncoderException;
+import io.netty.handler.codec.UnsupportedMessageTypeException;
 
 
 
-public class PacketEncoder 
+public class PacketEncoder
         extends MessageToByteEncoder<Packet> {
 
 
@@ -26,6 +28,19 @@ public class PacketEncoder
 
         PacketHeader header =
                 packet.header();
+
+        int payloadLength = payloadLength(packet);
+
+        if(header.payloadLength() != payloadLength){
+
+            throw new EncoderException(
+                    "Declared payload length "
+                            + header.payloadLength()
+                            + " does not match encoded payload length "
+                            + payloadLength
+            );
+
+        }
 
 
 
@@ -59,7 +74,7 @@ public class PacketEncoder
 
 
         out.writeInt(
-                header.payloadLength()
+                payloadLength
         );
 
 
@@ -130,6 +145,37 @@ public class PacketEncoder
 
         }
 
+
+    }
+
+
+    private static int payloadLength(Packet packet){
+
+        if(packet instanceof AudioPacket audio){
+
+            return 11 + audio.pcmData().length;
+
+        }
+
+        if(packet instanceof HandshakePacket){
+
+            return 6;
+
+        }
+
+        if(packet instanceof ControlPacket){
+
+            return 1;
+
+        }
+
+        if(packet instanceof HeartbeatPacket){
+
+            return 0;
+
+        }
+
+        throw new UnsupportedMessageTypeException(packet);
 
     }
 

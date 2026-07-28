@@ -8,11 +8,27 @@ import io.audiobridge.desktop.session.SessionManager;
 
 public class ApplicationContext {
 
+    private final int port;
+
 
     private AudioServer audioServer;
 
 
     private SessionManager sessionManager;
+
+
+    public ApplicationContext(){
+
+        this(AudioServer.DEFAULT_PORT);
+
+    }
+
+
+    public ApplicationContext(int port){
+
+        this.port = port;
+
+    }
 
 
 
@@ -26,7 +42,8 @@ public class ApplicationContext {
 
         audioServer =
                 new AudioServer(
-                        sessionManager
+                        sessionManager,
+                        port
                 );
 
 

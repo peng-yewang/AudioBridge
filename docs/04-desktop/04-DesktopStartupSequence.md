@@ -1,8 +1,10 @@
 # AudioBridge Desktop Startup Sequence Design
 
-> Version: v1.0  
-> Platform: Windows  
+> Version: v1.0
+> Platform: Windows
 > Runtime: Java 21
+
+> This document describes the eventual JavaFX/audio startup sequence. The current entry point starts only the headless Netty server and shutdown hook; see `docs/00-project/01-CurrentStatus.md`.
 
 
 # 1. Overview
@@ -508,7 +510,7 @@ Final:
 
 
 ```java
-public class AudioBridgeApplication 
+public class AudioBridgeApplication
         extends Application {
 
 

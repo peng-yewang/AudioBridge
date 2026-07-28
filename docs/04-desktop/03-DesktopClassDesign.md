@@ -1,8 +1,10 @@
 # AudioBridge Desktop Class Design
 
-> Version: v1.0  
-> Platform: Windows  
+> Version: v1.0
+> Platform: Windows
 > Runtime: Java 21
+
+> This is a target class design, not an inventory of existing classes. Current implemented classes and gaps are tracked in `docs/00-project/01-CurrentStatus.md`.
 
 
 # 1. Overview

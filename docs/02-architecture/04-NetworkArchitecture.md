@@ -1,8 +1,10 @@
 # AudioBridge Network Architecture
 
-> Version: v1.0  
-> Status: Draft  
+> Version: v1.0
+> Status: Draft
 > Last Updated: 2026-07-22
+
+> This document describes the target network architecture. UDP discovery, flow-control feedback, reconnection and disconnect messages are not implemented; the current audited wire contract is in `docs/03-protocol` and status is in `docs/00-project/01-CurrentStatus.md`.
 
 
 # 1. Overview
@@ -335,6 +337,8 @@ Total:
 
 24 bytes
 
+`Payload Length` counts the entire message body after this 24-byte header. The complete frame is limited to 65,536 bytes, so payload is limited to 65,512 bytes.
+
 
 ---
 
@@ -356,7 +360,7 @@ Total:
 # 11. Audio Packet
 
 
-Audio packet contains:
+The implemented Audio packet contains:
 
 
 ```
@@ -364,7 +368,15 @@ Header
 
 +
 
-PCM Data
+sampleRate (4 bytes)
+
+channels (1 byte)
+
+frameDuration (2 bytes)
+
+pcmLength (4 bytes)
+
+PCM Data (pcmLength bytes)
 
 ```
 

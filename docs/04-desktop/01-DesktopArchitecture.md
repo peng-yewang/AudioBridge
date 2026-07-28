@@ -1,8 +1,10 @@
 # AudioBridge Desktop Architecture Design
 
-> Version: v1.0  
-> Platform: Windows  
+> Version: v1.0
+> Platform: Windows
 > Runtime: Java 21
+
+> This document describes the target Desktop architecture. The audited current implementation is a headless Netty receiver only; see `docs/00-project/01-CurrentStatus.md`.
 
 
 # 1. Overview

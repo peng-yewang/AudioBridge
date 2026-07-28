@@ -37,7 +37,29 @@ public class SessionManager {
             String id
     ){
 
-        sessions.remove(id);
+        if(id != null){
+
+            sessions.remove(id);
+
+        }
+
+    }
+
+
+    public void closeAll(){
+
+        Channel[] channels =
+                sessions.values()
+                        .toArray(Channel[]::new);
+
+        for(Channel channel : channels){
+
+            channel.close()
+                    .syncUninterruptibly();
+
+        }
+
+        sessions.clear();
 
     }
 
