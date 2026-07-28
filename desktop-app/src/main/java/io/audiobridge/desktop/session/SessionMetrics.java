@@ -1,6 +1,7 @@
 package io.audiobridge.desktop.session;
 
 import io.audiobridge.desktop.audio.pipeline.AudioPipelineMetrics;
+import io.audiobridge.desktop.audio.renderer.RendererMetrics;
 
 public record SessionMetrics(
         String sessionId,
@@ -15,6 +16,7 @@ public record SessionMetrics(
         long protocolErrorCount,
         long pipelineErrorCount,
         String failureReason,
-        AudioPipelineMetrics pipeline
+        AudioPipelineMetrics pipeline,
+        RendererMetrics renderer
 ) {
 }

@@ -1,5 +1,6 @@
 package io.audiobridge.desktop.handler;
 
+import io.audiobridge.desktop.audio.renderer.ControllableAudioRenderer;
 import io.audiobridge.desktop.session.AudioSession;
 import io.audiobridge.desktop.session.SessionManager;
 import io.audiobridge.desktop.session.SessionState;
@@ -16,6 +17,31 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AudioChannelHandlerTest {
+
+    @Test
+    void rendererStartFailureFailsSessionAndClosesChannel() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer()
+                .failStartWith(new IllegalStateException("renderer start failed"));
+        SessionManager manager = new SessionManager((sessionId, pipeline, failureListener) -> {
+            renderer.observe(pipeline);
+            renderer.attachFailureListener(failureListener);
+            return renderer;
+        });
+        EmbeddedChannel channel = channel(manager);
+        AudioSession session = manager.find(channel.id()).orElseThrow();
+
+        channel.writeInbound(handshake(48000, 2, 16));
+        channel.runPendingTasks();
+
+        assertFalse(channel.isOpen());
+        assertEquals(SessionState.FAILED, session.state());
+        assertEquals(1, session.metrics().pipelineErrorCount());
+        assertTrue(renderer.stopCount() >= 1);
+        assertEquals(0, manager.size());
+        renderer.completeTermination();
+        manager.closeAll().join();
+        channel.finishAndReleaseAll();
+    }
 
     @Test
     void channelLifecycleCreatesRoutesAndRemovesSession() {

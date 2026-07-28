@@ -2,6 +2,12 @@ package io.audiobridge.desktop.session;
 
 import io.audiobridge.desktop.audio.PcmAudioFormat;
 import io.audiobridge.desktop.audio.pipeline.AudioPipeline;
+import io.audiobridge.desktop.audio.renderer.AudioRenderer;
+import io.audiobridge.desktop.audio.renderer.AudioRendererFactory;
+import io.audiobridge.desktop.audio.renderer.DiscardingPcmOutput;
+import io.audiobridge.desktop.audio.renderer.JitterSource;
+import io.audiobridge.desktop.audio.renderer.RendererConfig;
+import io.audiobridge.desktop.audio.renderer.SimulatedAudioRenderer;
 import io.audiobridge.protocol.Packet;
 import io.audiobridge.protocol.message.AudioPacket;
 import io.audiobridge.protocol.message.ControlPacket;
@@ -15,21 +21,37 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class SessionManager {
     public static final int DEFAULT_PIPELINE_CAPACITY_BYTES = 19_200;
 
     private final ConcurrentHashMap<ChannelId, ManagedSession> sessions =
             new ConcurrentHashMap<>();
+    private final Set<CompletableFuture<Void>> rendererTerminations =
+            ConcurrentHashMap.newKeySet();
     private final int pipelineCapacityBytes;
+    private final AudioRendererFactory rendererFactory;
 
     public SessionManager() {
-        this(DEFAULT_PIPELINE_CAPACITY_BYTES);
+        this(DEFAULT_PIPELINE_CAPACITY_BYTES, SessionManager::createDefaultRenderer);
     }
 
     public SessionManager(int pipelineCapacityBytes) {
+        this(pipelineCapacityBytes, SessionManager::createDefaultRenderer);
+    }
+
+    public SessionManager(AudioRendererFactory rendererFactory) {
+        this(DEFAULT_PIPELINE_CAPACITY_BYTES, rendererFactory);
+    }
+
+    public SessionManager(
+            int pipelineCapacityBytes,
+            AudioRendererFactory rendererFactory
+    ) {
         if(pipelineCapacityBytes <= 0
                 || pipelineCapacityBytes % PcmAudioFormat.DESKTOP_PCM.frameSizeBytes() != 0) {
             throw new IllegalArgumentException(
@@ -38,19 +60,41 @@ public final class SessionManager {
             );
         }
         this.pipelineCapacityBytes = pipelineCapacityBytes;
+        this.rendererFactory = Objects.requireNonNull(
+                rendererFactory,
+                "Audio renderer factory must not be null"
+        );
     }
 
     public AudioSession open(Channel channel) {
         Objects.requireNonNull(channel, "Channel must not be null");
-        AudioSession session = new AudioSession(
-                channel.id().asLongText(),
-                new AudioPipeline(PcmAudioFormat.DESKTOP_PCM, pipelineCapacityBytes)
+        String sessionId = channel.id().asLongText();
+        AudioPipeline pipeline = new AudioPipeline(
+                PcmAudioFormat.DESKTOP_PCM,
+                pipelineCapacityBytes
         );
+        AtomicReference<AudioSession> sessionReference = new AtomicReference<>();
+        AudioRenderer renderer = Objects.requireNonNull(
+                rendererFactory.create(
+                        sessionId,
+                        pipeline,
+                        failure -> postRendererFailure(
+                                channel,
+                                sessionReference.get(),
+                                failure
+                        )
+                ),
+                "Audio renderer factory returned null"
+        );
+        AudioSession session = new AudioSession(sessionId, pipeline, renderer);
+        sessionReference.set(session);
+        trackRendererTermination(session.rendererTermination());
         ManagedSession managed = new ManagedSession(channel, session);
         ManagedSession existing = sessions.putIfAbsent(channel.id(), managed);
         if(existing != null) {
+            session.requestClose();
             throw new IllegalStateException(
-                    "Session already exists for channel " + channel.id().asLongText()
+                    "Session already exists for channel " + sessionId
             );
         }
         return session;
@@ -83,6 +127,7 @@ public final class SessionManager {
         ManagedSession managed = sessions.remove(channelId);
         if(managed != null) {
             managed.session().onChannelInactive();
+            trackRendererTermination(managed.session().rendererTermination());
         }
     }
 
@@ -117,7 +162,10 @@ public final class SessionManager {
 
     public CompletableFuture<Void> closeAll() {
         ManagedSession[] snapshot = sessions.values().toArray(ManagedSession[]::new);
-        List<CompletableFuture<Void>> completions = new ArrayList<>(snapshot.length);
+        List<CompletableFuture<Void>> completions = new ArrayList<>(
+                rendererTerminations.size() + snapshot.length
+        );
+        completions.addAll(rendererTerminations);
         for(ManagedSession managed : snapshot) {
             Channel channel = managed.channel();
             CompletableFuture<Void> completion = new CompletableFuture<>();
@@ -159,21 +207,93 @@ public final class SessionManager {
         try {
             session.requestClose();
             channel.close().addListener(close -> {
+                Throwable closeFailure = close.isSuccess() ? null : close.cause();
                 try {
                     session.onChannelInactive();
-                    if(close.isSuccess()) {
-                        completion.complete(null);
-                    } else {
-                        completion.completeExceptionally(close.cause());
-                    }
                 } catch(Throwable e) {
-                    completion.completeExceptionally(e);
+                    if(closeFailure == null) {
+                        closeFailure = e;
+                    } else if(closeFailure != e) {
+                        closeFailure.addSuppressed(e);
+                    }
                 }
+                completeAfterRenderer(session, closeFailure, completion);
             });
         } catch(Throwable e) {
             channel.close();
-            completion.completeExceptionally(e);
+            completeAfterRenderer(session, e, completion);
         }
+    }
+
+    private void postRendererFailure(
+            Channel channel,
+            AudioSession session,
+            Throwable failure
+    ) {
+        if(session == null) {
+            return;
+        }
+        channel.eventLoop().execute(() -> handleRendererFailure(channel, session, failure));
+    }
+
+    private void handleRendererFailure(
+            Channel channel,
+            AudioSession session,
+            Throwable cause
+    ) {
+        ManagedSession managed = sessions.get(channel.id());
+        if(managed == null || managed.session() != session) {
+            return;
+        }
+        Throwable failure = cause == null
+                ? new IllegalStateException("Unknown audio renderer failure")
+                : cause;
+        String detail = failure.getMessage() == null
+                ? failure.getClass().getSimpleName()
+                : failure.getMessage();
+        session.onPipelineError("Audio renderer failed: " + detail, failure);
+        channel.close();
+    }
+
+    private void trackRendererTermination(CompletableFuture<Void> termination) {
+        if(rendererTerminations.add(termination)) {
+            termination.whenComplete((ignored, failure) -> rendererTerminations.remove(termination));
+        }
+    }
+
+    private static void completeAfterRenderer(
+            AudioSession session,
+            Throwable closeFailure,
+            CompletableFuture<Void> completion
+    ) {
+        session.rendererTermination().whenComplete((ignored, rendererFailure) -> {
+            Throwable failure = closeFailure;
+            if(failure == null) {
+                failure = rendererFailure;
+            } else if(rendererFailure != null && failure != rendererFailure) {
+                failure.addSuppressed(rendererFailure);
+            }
+            if(failure == null) {
+                completion.complete(null);
+            } else {
+                completion.completeExceptionally(failure);
+            }
+        });
+    }
+
+    private static AudioRenderer createDefaultRenderer(
+            String sessionId,
+            AudioPipeline pipeline,
+            java.util.function.Consumer<Throwable> failureListener
+    ) {
+        return new SimulatedAudioRenderer(
+                sessionId,
+                pipeline,
+                RendererConfig.stableDefault(),
+                new DiscardingPcmOutput(),
+                JitterSource.none(),
+                failureListener
+        );
     }
 
     private record ManagedSession(Channel channel, AudioSession session) {
