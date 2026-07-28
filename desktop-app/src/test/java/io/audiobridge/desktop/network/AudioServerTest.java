@@ -1,5 +1,6 @@
 package io.audiobridge.desktop.network;
 
+import io.audiobridge.desktop.audio.renderer.ControllableAudioRenderer;
 import io.audiobridge.desktop.session.SessionManager;
 import org.junit.jupiter.api.Test;
 
@@ -8,6 +9,11 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -16,6 +22,39 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AudioServerTest {
+
+    @Test
+    void stopWaitsForRendererTerminationBeforeReturning() throws Exception {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        CountDownLatch rendererCreated = new CountDownLatch(1);
+        SessionManager sessions = new SessionManager((sessionId, pipeline, failureListener) -> {
+            renderer.observe(pipeline);
+            renderer.attachFailureListener(failureListener);
+            rendererCreated.countDown();
+            return renderer;
+        });
+        AudioServer server = new AudioServer(sessions, 0);
+        ExecutorService stopper = Executors.newSingleThreadExecutor();
+
+        server.start();
+        try (Socket client = new Socket("127.0.0.1", server.localPort())) {
+            assertTrue(rendererCreated.await(2, TimeUnit.SECONDS));
+
+            Future<?> stopped = stopper.submit(server::stop);
+            assertTrue(renderer.awaitStop(Duration.ofSeconds(2)));
+            assertFalse(stopped.isDone());
+
+            renderer.completeTermination();
+            stopped.get(10, TimeUnit.SECONDS);
+
+            assertFalse(server.isRunning());
+            assertEquals(0, sessions.size());
+        } finally {
+            renderer.completeTermination();
+            server.stop();
+            stopper.shutdownNow();
+        }
+    }
 
     @Test
     void startsOnAnEphemeralPortAcceptsAClientAndStopsSynchronously() throws Exception {

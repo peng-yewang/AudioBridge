@@ -2,6 +2,7 @@ package io.audiobridge.desktop.session;
 
 import io.audiobridge.desktop.audio.PcmAudioFormat;
 import io.audiobridge.desktop.audio.pipeline.AudioPipeline;
+import io.audiobridge.desktop.audio.renderer.AudioRenderer;
 import io.audiobridge.protocol.PacketHeader;
 import io.audiobridge.protocol.message.AudioPacket;
 import io.audiobridge.protocol.message.ControlPacket;
@@ -9,6 +10,7 @@ import io.audiobridge.protocol.message.HandshakePacket;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
@@ -18,6 +20,7 @@ public final class AudioSession {
 
     private final String sessionId;
     private final AudioPipeline pipeline;
+    private final AudioRenderer renderer;
     private final LongSupplier nanoTime;
     private final long connectedAtNanos;
     private final AtomicLong handshakePacketCount = new AtomicLong();
@@ -32,13 +35,23 @@ public final class AudioSession {
     private volatile long lastActivityNanos;
     private volatile String failureReason;
 
-    public AudioSession(String sessionId, AudioPipeline pipeline) {
-        this(sessionId, pipeline, System::nanoTime);
+    public AudioSession(
+            String sessionId,
+            AudioPipeline pipeline,
+            AudioRenderer renderer
+    ) {
+        this(sessionId, pipeline, renderer, System::nanoTime);
     }
 
-    AudioSession(String sessionId, AudioPipeline pipeline, LongSupplier nanoTime) {
+    AudioSession(
+            String sessionId,
+            AudioPipeline pipeline,
+            AudioRenderer renderer,
+            LongSupplier nanoTime
+    ) {
         this.sessionId = Objects.requireNonNull(sessionId, "Session id must not be null");
         this.pipeline = Objects.requireNonNull(pipeline, "Audio pipeline must not be null");
+        this.renderer = Objects.requireNonNull(renderer, "Audio renderer must not be null");
         this.nanoTime = Objects.requireNonNull(nanoTime, "Clock must not be null");
         connectedAtNanos = nanoTime.getAsLong();
         lastActivityNanos = connectedAtNanos;
@@ -67,6 +80,12 @@ public final class AudioSession {
         } catch(RuntimeException e) {
             failPipeline("Failed to start audio pipeline", e);
             throw new SessionException("Failed to start audio pipeline", e);
+        }
+        try {
+            renderer.start();
+        } catch(RuntimeException e) {
+            failPipeline("Failed to start audio renderer", e);
+            throw new SessionException("Failed to start audio renderer", e);
         }
         transition(SessionEvent.HANDSHAKE_ACCEPTED);
     }
@@ -123,21 +142,21 @@ public final class AudioSession {
 
     public void requestClose() {
         if(state == SessionState.CLOSED || state == SessionState.FAILED) {
-            pipeline.stop();
+            stopComponents();
             return;
         }
         transition(SessionEvent.CLOSE_REQUESTED);
-        pipeline.stop();
+        stopComponents();
     }
 
     public void onChannelInactive() {
         if(state == SessionState.FAILED || state == SessionState.CLOSED) {
-            pipeline.stop();
+            stopComponents();
             return;
         }
         transition(SessionEvent.CLOSE_REQUESTED);
         transition(SessionEvent.CHANNEL_INACTIVE);
-        pipeline.stop();
+        stopComponents();
     }
 
     public void onProtocolError(String reason) {
@@ -162,8 +181,13 @@ public final class AudioSession {
                 protocolErrorCount.get(),
                 pipelineErrorCount.get(),
                 failureReason,
-                pipeline.metrics()
+                pipeline.metrics(),
+                renderer.metrics()
         );
+    }
+
+    public CompletableFuture<Void> rendererTermination() {
+        return renderer.termination();
     }
 
     private void validateHandshake(HandshakePacket packet) {
@@ -198,25 +222,33 @@ public final class AudioSession {
     private void failProtocol(String reason) {
         Objects.requireNonNull(reason, "Protocol failure reason must not be null");
         if(state == SessionState.FAILED || state == SessionState.CLOSED) {
-            pipeline.stop();
+            stopComponents();
             return;
         }
         failureReason = reason;
         protocolErrorCount.incrementAndGet();
         transition(SessionEvent.PROTOCOL_ERROR);
-        pipeline.stop();
+        stopComponents();
     }
 
     private void failPipeline(String reason, Throwable cause) {
         Objects.requireNonNull(reason, "Pipeline failure reason must not be null");
         if(state == SessionState.FAILED || state == SessionState.CLOSED) {
-            pipeline.stop();
+            stopComponents();
             return;
         }
         failureReason = reason;
         pipelineErrorCount.incrementAndGet();
         transition(SessionEvent.PIPELINE_ERROR);
-        pipeline.stop();
+        stopComponents();
+    }
+
+    private void stopComponents() {
+        try {
+            renderer.stop();
+        } finally {
+            pipeline.stop();
+        }
     }
 
     private void touch() {
@@ -230,7 +262,7 @@ public final class AudioSession {
                 || state == SessionState.STREAMING;
     }
 
-    private void transition(SessionEvent event) {
+    private synchronized void transition(SessionEvent event) {
         SessionState next = switch(event) {
             case HANDSHAKE_RECEIVED -> requireState(event, SessionState.CONNECTED, SessionState.NEGOTIATING);
             case HANDSHAKE_ACCEPTED -> requireState(event, SessionState.NEGOTIATING, SessionState.READY);

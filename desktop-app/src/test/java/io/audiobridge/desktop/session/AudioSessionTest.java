@@ -2,12 +2,18 @@ package io.audiobridge.desktop.session;
 
 import io.audiobridge.desktop.audio.PcmAudioFormat;
 import io.audiobridge.desktop.audio.pipeline.AudioPipeline;
+import io.audiobridge.desktop.audio.renderer.ControllableAudioRenderer;
 import io.audiobridge.protocol.message.AudioPacket;
 import io.audiobridge.protocol.message.ControlPacket;
 import io.audiobridge.protocol.message.HandshakePacket;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
@@ -15,10 +21,123 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AudioSessionTest {
+
+    @Test
+    void concurrentCloseAndPipelineFailureCannotOverwriteFailedState() throws Exception {
+        ExecutorService callers = Executors.newFixedThreadPool(2);
+        try {
+            for(int iteration = 0; iteration < 5_000; iteration++) {
+                AudioSession session = session(new ControllableAudioRenderer());
+                CountDownLatch ready = new CountDownLatch(2);
+                CountDownLatch start = new CountDownLatch(1);
+                Future<?> closing = callers.submit(() -> {
+                    ready.countDown();
+                    await(start);
+                    session.requestClose();
+                });
+                Future<?> failing = callers.submit(() -> {
+                    ready.countDown();
+                    await(start);
+                    session.onPipelineError(
+                            "concurrent renderer failure",
+                            new IllegalStateException("renderer failed")
+                    );
+                });
+                assertTrue(ready.await(2, TimeUnit.SECONDS));
+                start.countDown();
+                closing.get(2, TimeUnit.SECONDS);
+                failing.get(2, TimeUnit.SECONDS);
+
+                assertEquals(
+                        SessionState.FAILED,
+                        session.state(),
+                        "FAILED was overwritten during iteration " + iteration
+                );
+            }
+        } finally {
+            callers.shutdownNow();
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while awaiting concurrent start", interrupted);
+        }
+    }
+
+    @Test
+    void handshakeStartsPipelineAndRendererExactlyOnce() {
+        AudioPipeline pipeline = pipeline();
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer().observe(pipeline);
+        AudioSession session = new AudioSession(
+                "test-session",
+                pipeline,
+                renderer,
+                new MutableTicker(1)
+        );
+
+        session.onHandshake(handshake(48000, 2, 16));
+
+        assertAll(
+                () -> assertEquals(SessionState.READY, session.state()),
+                () -> assertTrue(pipeline.metrics().running()),
+                () -> assertTrue(renderer.pipelineRunningAtStart()),
+                () -> assertEquals(1, renderer.startCount()),
+                () -> assertEquals(renderer.metrics(), session.metrics().renderer()),
+                () -> assertSame(renderer.termination(), session.rendererTermination())
+        );
+    }
+
+    @Test
+    void rendererStartFailureFailsSessionAndSignalsBothComponentsToStop() {
+        AudioPipeline pipeline = pipeline();
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer()
+                .observe(pipeline)
+                .failStartWith(new IllegalStateException("renderer start failed"));
+        AudioSession session = new AudioSession(
+                "test-session",
+                pipeline,
+                renderer,
+                new MutableTicker(1)
+        );
+
+        SessionException failure = assertThrows(
+                SessionException.class,
+                () -> session.onHandshake(handshake(48000, 2, 16))
+        );
+
+        assertAll(
+                () -> assertTrue(failure.getMessage().contains("renderer")),
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertEquals(1, session.metrics().pipelineErrorCount()),
+                () -> assertFalse(pipeline.metrics().running()),
+                () -> assertEquals(1, renderer.startCount()),
+                () -> assertEquals(1, renderer.stopCount()),
+                () -> assertFalse(session.rendererTermination().isDone())
+        );
+    }
+
+    @Test
+    void protocolFailureSignalsRendererStopWithoutWaitingForTermination() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        AudioSession session = session(renderer);
+
+        session.onProtocolError("bad frame");
+
+        assertAll(
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertEquals(1, renderer.stopCount()),
+                () -> assertFalse(renderer.termination().isDone())
+        );
+    }
 
     @Test
     void validHandshakeAndFirstAudioReachStreaming() {
@@ -73,7 +192,9 @@ class AudioSessionTest {
 
     @Test
     void duplicateHandshakeFailsAnOtherwiseReadySession() {
-        AudioSession session = readySession();
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        AudioSession session = session(renderer);
+        session.onHandshake(handshake(48000, 2, 16));
 
         SessionException error = assertThrows(
                 SessionException.class,
@@ -83,6 +204,7 @@ class AudioSessionTest {
         assertTrue(error.getMessage().contains("Duplicate handshake"));
         assertEquals(SessionState.FAILED, session.state());
         assertFalse(session.pipeline().metrics().running());
+        assertEquals(1, renderer.startCount());
     }
 
     @Test
@@ -221,11 +343,29 @@ class AudioSessionTest {
     }
 
     private static AudioSession session(LongSupplier ticker) {
+        return session(new ControllableAudioRenderer(), ticker);
+    }
+
+    private static AudioSession session(ControllableAudioRenderer renderer) {
+        return session(renderer, new MutableTicker(1));
+    }
+
+    private static AudioSession session(
+            ControllableAudioRenderer renderer,
+            LongSupplier ticker
+    ) {
+        AudioPipeline pipeline = pipeline();
+        renderer.observe(pipeline);
         return new AudioSession(
                 "test-session",
-                new AudioPipeline(PcmAudioFormat.DESKTOP_PCM, 16),
+                pipeline,
+                renderer,
                 ticker
         );
+    }
+
+    private static AudioPipeline pipeline() {
+        return new AudioPipeline(PcmAudioFormat.DESKTOP_PCM, 16);
     }
 
     private static HandshakePacket handshake(int sampleRate, int channels, int bitDepth) {

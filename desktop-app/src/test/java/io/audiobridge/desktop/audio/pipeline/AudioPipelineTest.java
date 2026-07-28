@@ -24,6 +24,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AudioPipelineTest {
 
     @Test
+    void occupancyAccessorsDoNotRequireMetricsSnapshots() {
+        AudioPipeline pipeline = new AudioPipeline(PcmAudioFormat.DESKTOP_PCM, 19_200);
+        pipeline.start();
+        pipeline.accept(audio(new byte[3_840]));
+
+        assertAll(
+                () -> assertEquals(19_200, pipeline.capacityBytes()),
+                () -> assertEquals(3_840, pipeline.bufferedBytes()),
+                () -> assertEquals(PcmAudioFormat.DESKTOP_PCM, pipeline.format())
+        );
+    }
+
+    @Test
     void acceptsMatchingAlignedAudioAfterStart() {
         AudioPipeline pipeline = pipeline(16);
         byte[] pcm = frames(1, 2);
@@ -202,6 +215,10 @@ class AudioPipelineTest {
                 (short) 20,
                 pcm
         );
+    }
+
+    private static AudioPacket audio(byte[] pcm) {
+        return audio(1, 1, 48_000, 2, pcm);
     }
 
     private static byte[] frames(int... values) {
