@@ -10,6 +10,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class PcmRingBufferTest {
 
     @Test
+    void exposesCapacityAndCurrentOccupancyWithoutCreatingMetrics() {
+        PcmRingBuffer buffer = new PcmRingBuffer(8, 4);
+
+        buffer.write(frame(7), 0, 4);
+
+        assertAll(
+                () -> assertEquals(8, buffer.capacityBytes()),
+                () -> assertEquals(4, buffer.bufferedBytes())
+        );
+    }
+
+    @Test
     void emptyReadReturnsImmediatelyAndCountsUnderflow() {
         PcmRingBuffer buffer = new PcmRingBuffer(8, 4);
         byte[] destination = filled(8, (byte) 0x55);

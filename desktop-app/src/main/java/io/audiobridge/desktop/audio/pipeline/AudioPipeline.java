@@ -81,6 +81,18 @@ public final class AudioPipeline {
         return buffer.read(destination, offset, length);
     }
 
+    public PcmAudioFormat format() {
+        return format;
+    }
+
+    public int capacityBytes() {
+        return buffer.capacityBytes();
+    }
+
+    public int bufferedBytes() {
+        return buffer.bufferedBytes();
+    }
+
     public void stop() {
         lifecycleLock.lock();
         try {

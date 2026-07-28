@@ -123,6 +123,14 @@ public final class PcmRingBuffer {
         }
     }
 
+    public int capacityBytes() {
+        return capacityBytes;
+    }
+
+    public int bufferedBytes() {
+        return bufferedBytes;
+    }
+
     public PcmRingBufferMetrics metrics() {
         return new PcmRingBufferMetrics(
                 capacityBytes,
