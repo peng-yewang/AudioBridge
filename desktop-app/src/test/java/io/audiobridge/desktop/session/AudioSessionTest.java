@@ -9,6 +9,11 @@ import io.audiobridge.protocol.message.HandshakePacket;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
@@ -21,6 +26,52 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AudioSessionTest {
+
+    @Test
+    void concurrentCloseAndPipelineFailureCannotOverwriteFailedState() throws Exception {
+        ExecutorService callers = Executors.newFixedThreadPool(2);
+        try {
+            for(int iteration = 0; iteration < 5_000; iteration++) {
+                AudioSession session = session(new ControllableAudioRenderer());
+                CountDownLatch ready = new CountDownLatch(2);
+                CountDownLatch start = new CountDownLatch(1);
+                Future<?> closing = callers.submit(() -> {
+                    ready.countDown();
+                    await(start);
+                    session.requestClose();
+                });
+                Future<?> failing = callers.submit(() -> {
+                    ready.countDown();
+                    await(start);
+                    session.onPipelineError(
+                            "concurrent renderer failure",
+                            new IllegalStateException("renderer failed")
+                    );
+                });
+                assertTrue(ready.await(2, TimeUnit.SECONDS));
+                start.countDown();
+                closing.get(2, TimeUnit.SECONDS);
+                failing.get(2, TimeUnit.SECONDS);
+
+                assertEquals(
+                        SessionState.FAILED,
+                        session.state(),
+                        "FAILED was overwritten during iteration " + iteration
+                );
+            }
+        } finally {
+            callers.shutdownNow();
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while awaiting concurrent start", interrupted);
+        }
+    }
 
     @Test
     void handshakeStartsPipelineAndRendererExactlyOnce() {

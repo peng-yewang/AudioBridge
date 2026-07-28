@@ -1,5 +1,6 @@
 package io.audiobridge.desktop.session;
 
+import io.audiobridge.desktop.audio.pipeline.AudioPipeline;
 import io.audiobridge.desktop.audio.renderer.AudioRendererFactory;
 import io.audiobridge.desktop.audio.renderer.ControllableAudioRenderer;
 import io.audiobridge.desktop.handler.AudioChannelHandler;
@@ -35,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -332,6 +334,151 @@ class SessionManagerTest {
     }
 
     @Test
+    void synchronousFactoryRendererFailureSurvivesPrePublicationExecuteRejection() {
+        IllegalStateException rendererFailure = new IllegalStateException(
+                "factory-time renderer failure"
+        );
+        RejectedExecutionException schedulingFailure = new RejectedExecutionException(
+                "event loop rejected factory-time renderer failure"
+        );
+        IllegalArgumentException closeFailure = new IllegalArgumentException("close failed");
+        UnsupportedOperationException terminationFailure =
+                new UnsupportedOperationException("renderer termination failed");
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        AtomicReference<AudioPipeline> pipelineReference = new AtomicReference<>();
+        AtomicReference<Throwable> listenerEscape = new AtomicReference<>();
+        SessionManager manager = new SessionManager((sessionId, pipeline, failureListener) -> {
+            pipelineReference.set(pipeline);
+            renderer.observe(pipeline);
+            renderer.attachFailureListener(failureListener);
+            try {
+                failureListener.accept(rendererFailure);
+            } catch(Throwable escaped) {
+                listenerEscape.set(escaped);
+            }
+            return renderer;
+        });
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        boundary.rejectExecuteWith(schedulingFailure);
+
+        try {
+            SessionException openFailure = assertThrows(
+                    SessionException.class,
+                    () -> manager.open(boundary.channel())
+            );
+
+            assertSame(rendererFailure, openFailure.getCause());
+            assertNull(listenerEscape.get());
+            assertEquals(0, manager.size());
+            assertEquals(1, renderer.stopCount());
+            assertFalse(pipelineReference.get().metrics().running());
+            assertEquals(1, boundary.closeCount());
+
+            CompletableFuture<Void> close = manager.closeAll();
+            assertFalse(close.isDone());
+            renderer.failTermination(terminationFailure);
+            assertFalse(close.isDone());
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+
+            CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+            assertSame(rendererFailure, aggregate.getCause());
+            assertEquals(
+                    List.of(schedulingFailure, closeFailure, terminationFailure),
+                    List.of(rendererFailure.getSuppressed())
+            );
+        } finally {
+            boundary.allowExecute();
+            renderer.completeTermination();
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            CompletableFuture<Void> cleanup = manager.closeAll();
+            boundary.runPendingTasks();
+            cleanup.handle((ignored, failure) -> null).join();
+            boundary.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void closeAllLoserRecordsSchedulingFailureBeforeInactiveOwnerCanComplete() {
+        RejectedExecutionException schedulingFailure = new RejectedExecutionException(
+                "event loop rejected close after inactive won"
+        );
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        renderer.completeTermination();
+        SessionManager manager = new SessionManager(factory(renderer));
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        AudioSession session = manager.open(boundary.channel());
+        boundary.rejectExecuteWith(
+                schedulingFailure,
+                () -> manager.channelInactive(boundary.channel().id())
+        );
+
+        try {
+            CompletableFuture<Void> close = manager.closeAll();
+            CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+
+            assertSame(schedulingFailure, aggregate.getCause());
+            assertEquals(0, schedulingFailure.getSuppressed().length);
+            assertEquals(SessionState.CLOSED, session.state());
+            assertEquals(0, manager.size());
+            assertEquals(0, boundary.closeCount());
+        } finally {
+            boundary.allowExecute();
+            manager.closeAll().handle((ignored, failure) -> null).join();
+            boundary.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void rejectedRendererFailureLoserJoinsCloseOwnerBeforeBoundariesComplete() {
+        IllegalStateException rendererFailure = new IllegalStateException("render loop failed");
+        RejectedExecutionException schedulingFailure = new RejectedExecutionException(
+                "event loop rejected renderer failure after close won"
+        );
+        IllegalArgumentException closeFailure = new IllegalArgumentException("close failed");
+        UnsupportedOperationException terminationFailure =
+                new UnsupportedOperationException("renderer termination failed");
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = new SessionManager(factory(renderer));
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        AudioSession session = manager.open(boundary.channel());
+        manager.route(boundary.channel().id(), handshake());
+        CompletableFuture<Void> close = manager.closeAll();
+        boundary.runPendingTasks();
+        assertEquals(1, boundary.closeCount());
+        assertEquals(0, manager.size());
+        boundary.rejectExecuteWith(
+                schedulingFailure,
+                () -> renderer.failTermination(terminationFailure)
+        );
+
+        try {
+            assertDoesNotThrow(() -> renderer.reportFailure(rendererFailure));
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+
+            assertSame(rendererFailure, aggregate.getCause());
+            assertEquals(
+                    List.of(schedulingFailure, closeFailure, terminationFailure),
+                    List.of(rendererFailure.getSuppressed())
+            );
+            assertEquals(SessionState.FAILED, session.state());
+            assertEquals(1, session.metrics().pipelineErrorCount());
+            assertFalse(session.pipeline().metrics().running());
+            assertEquals(1, boundary.closeCount());
+        } finally {
+            boundary.allowExecute();
+            renderer.completeTermination();
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            manager.closeAll().handle((ignored, failure) -> null).join();
+            boundary.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     void multipleSessionsTerminateIndependentlyBeforeCloseAllCompletes() {
         ControllableAudioRenderer firstRenderer = new ControllableAudioRenderer();
         ControllableAudioRenderer secondRenderer = new ControllableAudioRenderer();
@@ -520,6 +667,30 @@ class SessionManagerTest {
     }
 
     @Test
+    void rejectedDuplicatePublicationCannotLeaveUnownedShutdownParticipant() {
+        ControllableAudioRenderer existingRenderer = new ControllableAudioRenderer();
+        ControllableAudioRenderer rejectedRenderer = new ControllableAudioRenderer();
+        SessionManager manager = new SessionManager(factory(
+                existingRenderer,
+                rejectedRenderer
+        ));
+        EmbeddedChannel channel = new EmbeddedChannel();
+        manager.open(channel);
+        assertThrows(IllegalStateException.class, () -> manager.open(channel));
+
+        rejectedRenderer.reportFailure(new IllegalStateException("late duplicate failure"));
+        channel.runPendingTasks();
+        CompletableFuture<Void> close = manager.closeAll();
+        channel.runPendingTasks();
+        existingRenderer.completeTermination();
+
+        assertTrue(close.isDone());
+        close.join();
+        rejectedRenderer.completeTermination();
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
     void rendererFactoryFailureDoesNotPublishPartialSession() {
         SessionManager manager = new SessionManager((sessionId, pipeline, listener) -> {
             throw new IllegalStateException("factory failed");
@@ -580,6 +751,7 @@ class SessionManagerTest {
         private final AtomicReference<DefaultChannelPromise> closeFutureReference =
                 new AtomicReference<>();
         private final AtomicReference<RuntimeException> executeFailure = new AtomicReference<>();
+        private final AtomicReference<Runnable> executeFailureHook = new AtomicReference<>();
         private final EventLoop eventLoop = (EventLoop) Proxy.newProxyInstance(
                 EventLoop.class.getClassLoader(),
                 new Class<?>[] {EventLoop.class},
@@ -587,6 +759,10 @@ class SessionManagerTest {
                     if(method.getName().equals("execute")) {
                         RuntimeException failure = executeFailure.get();
                         if(failure != null) {
+                            Runnable hook = executeFailureHook.getAndSet(null);
+                            if(hook != null) {
+                                hook.run();
+                            }
                             throw failure;
                         }
                     }
@@ -631,11 +807,17 @@ class SessionManagerTest {
         }
 
         private void rejectExecuteWith(RuntimeException failure) {
+            rejectExecuteWith(failure, null);
+        }
+
+        private void rejectExecuteWith(RuntimeException failure, Runnable hook) {
             executeFailure.set(failure);
+            executeFailureHook.set(hook);
         }
 
         private void allowExecute() {
             executeFailure.set(null);
+            executeFailureHook.set(null);
         }
 
         private void failClose(Throwable failure) {

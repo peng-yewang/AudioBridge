@@ -27,7 +27,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class SessionManager {
     public static final int DEFAULT_PIPELINE_CAPACITY_BYTES = 19_200;
@@ -73,10 +73,38 @@ public final class SessionManager {
 
     public AudioSession open(Channel channel) {
         Objects.requireNonNull(channel, "Channel must not be null");
+        OpenResult result = null;
         synchronized(lifecycleMonitor) {
             if(acceptingSessions) {
-                return openAdmitted(channel);
+                result = openAdmitted(channel);
             }
+        }
+
+        if(result != null) {
+            if(result.existing() != null) {
+                result.session().requestClose();
+                throw new IllegalStateException(
+                        "Session already exists for channel "
+                                + channel.id().asLongText()
+                );
+            }
+            if(!result.pendingFailures().isEmpty()) {
+                for(PreparedRendererFailure pending : result.pendingFailures()) {
+                    handleRejectedRendererFailure(
+                            result.managed(),
+                            pending.attempt(),
+                            normalizeRendererFailure(pending.failure())
+                    );
+                }
+                Throwable failure = normalizeRendererFailure(
+                        result.pendingFailures().get(0).failure()
+                );
+                throw new SessionException(
+                        "Audio renderer failed during session creation",
+                        failure
+                );
+            }
+            return result.session();
         }
 
         IllegalStateException rejection = new IllegalStateException(
@@ -90,36 +118,45 @@ public final class SessionManager {
         throw rejection;
     }
 
-    private AudioSession openAdmitted(Channel channel) {
+    private OpenResult openAdmitted(Channel channel) {
         String sessionId = channel.id().asLongText();
         AudioPipeline pipeline = new AudioPipeline(
                 PcmAudioFormat.DESKTOP_PCM,
                 pipelineCapacityBytes
         );
-        AtomicReference<AudioSession> sessionReference = new AtomicReference<>();
+        SessionPublication publication = new SessionPublication(channel);
         AudioRenderer renderer = Objects.requireNonNull(
                 rendererFactory.create(
                         sessionId,
                         pipeline,
-                        failure -> postRendererFailure(
-                                channel,
-                                sessionReference,
-                                failure
-                        )
+                        failure -> postRendererFailure(publication, failure)
                 ),
                 "Audio renderer factory returned null"
         );
         AudioSession session = new AudioSession(sessionId, pipeline, renderer);
-        sessionReference.set(session);
         ManagedSession managed = new ManagedSession(channel, session);
         ManagedSession existing = sessions.putIfAbsent(channel.id(), managed);
         if(existing != null) {
-            session.requestClose();
-            throw new IllegalStateException(
-                    "Session already exists for channel " + sessionId
-            );
+            publication.cancel();
+            return new OpenResult(session, managed, existing, List.of());
         }
-        return session;
+        List<PendingRendererFailure> pendingFailures = publication.publish(managed);
+        List<PreparedRendererFailure> preparedFailures = new ArrayList<>(
+                pendingFailures.size()
+        );
+        for(PendingRendererFailure pending : pendingFailures) {
+            ShutdownAttempt attempt = beginShutdownAttempt(managed);
+            attempt.record(
+                    normalizeRendererFailure(pending.failure()),
+                    FailurePriority.RENDERER
+            );
+            attempt.record(pending.schedulingFailure(), FailurePriority.SCHEDULING);
+            preparedFailures.add(new PreparedRendererFailure(
+                    pending.failure(),
+                    attempt
+            ));
+        }
+        return new OpenResult(session, managed, existing, List.copyOf(preparedFailures));
     }
 
     public void route(ChannelId channelId, Packet packet) {
@@ -155,17 +192,12 @@ public final class SessionManager {
             return;
         }
 
-        Throwable inactiveFailure = null;
         try {
             managed.session().onChannelInactive();
         } catch(Throwable failure) {
-            inactiveFailure = failure;
+            managed.recordFailure(failure, FailurePriority.COMPONENT_STOP);
         }
-        completeAfterRenderer(
-                managed.session(),
-                inactiveFailure,
-                managed.shutdownCompletion()
-        );
+        completeAfterRenderer(managed);
     }
 
     public void fail(ChannelId channelId, Throwable cause) {
@@ -210,10 +242,12 @@ public final class SessionManager {
         }
         for(ManagedSession managed : snapshot) {
             Channel channel = managed.channel();
+            ShutdownAttempt attempt = managed.beginAttempt();
             try {
-                channel.eventLoop().execute(() -> closeManaged(managed));
+                channel.eventLoop().execute(() -> closeManaged(managed, attempt));
             } catch(RuntimeException e) {
-                closeManaged(managed, e);
+                attempt.record(e, FailurePriority.SCHEDULING);
+                closeManaged(managed, attempt);
             }
         }
         return CompletableFuture.allOf(completions.toArray(CompletableFuture[]::new));
@@ -233,129 +267,138 @@ public final class SessionManager {
         return managed;
     }
 
-    private void closeManaged(ManagedSession managed) {
-        closeManaged(managed, null);
-    }
-
-    private void closeManaged(ManagedSession managed, Throwable initialFailure) {
+    private void closeManaged(ManagedSession managed, ShutdownAttempt attempt) {
         Channel channel = managed.channel();
         AudioSession session = managed.session();
         trackShutdown(managed);
-        if(!sessions.remove(channel.id(), managed) || !managed.beginShutdown()) {
-            return;
-        }
-
-        Throwable requestFailure = initialFailure;
         try {
-            session.requestClose();
-        } catch(Throwable e) {
-            requestFailure = appendFailure(requestFailure, e);
-        }
+            if(!sessions.remove(channel.id(), managed) || !managed.beginShutdown()) {
+                return;
+            }
 
-        ChannelFuture closeFuture;
-        try {
-            closeFuture = channel.close();
-        } catch(Throwable closeInvocationFailure) {
-            completeAfterRenderer(
-                    session,
-                    appendFailure(requestFailure, closeInvocationFailure),
-                    managed.shutdownCompletion()
-            );
-            return;
+            try {
+                session.requestClose();
+            } catch(Throwable e) {
+                managed.recordFailure(e, FailurePriority.COMPONENT_STOP);
+            }
+
+            closeClaimedSession(managed);
+        } finally {
+            attempt.finish();
         }
-        observeCloseAndRenderer(
-                session,
-                closeFuture,
-                requestFailure,
-                managed.shutdownCompletion()
-        );
     }
 
     private void postRendererFailure(
-            Channel channel,
-            AtomicReference<AudioSession> sessionReference,
+            SessionPublication publication,
             Throwable failure
     ) {
+        ManagedSession managed = publication.managed();
+        if(managed == null) {
+            postUnpublishedRendererFailure(publication, failure);
+            return;
+        }
+
+        ShutdownAttempt attempt = beginShutdownAttempt(managed);
         try {
-            channel.eventLoop().execute(() -> {
-                AudioSession session = sessionReference.get();
-                if(session != null) {
-                    handleRendererFailure(channel, session, failure);
-                }
-            });
+            managed.channel().eventLoop().execute(
+                    () -> handleRendererFailure(managed, failure, attempt)
+            );
         } catch(RuntimeException schedulingFailure) {
-            AudioSession session = sessionReference.get();
-            if(session != null) {
-                handleRejectedRendererFailure(
-                        channel,
-                        session,
-                        failure,
-                        schedulingFailure
-                );
-            }
+            Throwable rendererFailure = normalizeRendererFailure(failure);
+            attempt.record(rendererFailure, FailurePriority.RENDERER);
+            attempt.record(schedulingFailure, FailurePriority.SCHEDULING);
+            handleRejectedRendererFailure(managed, attempt, rendererFailure);
         }
     }
 
-    private void handleRejectedRendererFailure(
-            Channel channel,
-            AudioSession session,
-            Throwable cause,
-            Throwable schedulingFailure
+    private void postUnpublishedRendererFailure(
+            SessionPublication publication,
+            Throwable failure
     ) {
-        ManagedSession managed = sessions.get(channel.id());
-        if(managed == null || managed.session() != session) {
+        try {
+            publication.channel().eventLoop().execute(
+                    () -> dispatchPublishedRendererFailure(publication, failure)
+            );
+        } catch(RuntimeException schedulingFailure) {
+            ManagedSession managed = publication.defer(
+                    failure,
+                    schedulingFailure
+            );
+            if(managed == null) {
+                return;
+            }
+            ShutdownAttempt attempt = beginShutdownAttempt(managed);
+            Throwable rendererFailure = normalizeRendererFailure(failure);
+            attempt.record(rendererFailure, FailurePriority.RENDERER);
+            attempt.record(schedulingFailure, FailurePriority.SCHEDULING);
+            handleRejectedRendererFailure(managed, attempt, rendererFailure);
+        }
+    }
+
+    private void dispatchPublishedRendererFailure(
+            SessionPublication publication,
+            Throwable failure
+    ) {
+        ManagedSession managed = publication.defer(failure, null);
+        if(managed == null) {
             return;
         }
-        trackShutdown(managed);
-        if(!sessions.remove(channel.id(), managed) || !managed.beginShutdown()) {
+        ShutdownAttempt attempt = beginShutdownAttempt(managed);
+        handleRendererFailure(managed, failure, attempt);
+    }
+
+    private void handleRejectedRendererFailure(
+            ManagedSession managed,
+            ShutdownAttempt attempt,
+            Throwable failure
+    ) {
+        if(!attempt.active()) {
             return;
         }
 
-        Throwable failure = normalizeRendererFailure(cause);
-        failure = appendFailure(failure, schedulingFailure);
+        AudioSession session = managed.session();
         String detail = failure.getMessage() == null
                 ? failure.getClass().getSimpleName()
                 : failure.getMessage();
         try {
             session.onPipelineError("Audio renderer failed: " + detail, failure);
         } catch(Throwable stateFailure) {
-            failure = appendFailure(failure, stateFailure);
+            attempt.record(stateFailure, FailurePriority.COMPONENT_STOP);
         }
 
-        ChannelFuture closeFuture;
         try {
-            closeFuture = channel.close();
-        } catch(Throwable closeInvocationFailure) {
-            completeAfterRenderer(
-                    session,
-                    appendFailure(failure, closeInvocationFailure),
-                    managed.shutdownCompletion()
-            );
-            return;
+            Channel channel = managed.channel();
+            if(sessions.remove(channel.id(), managed) && managed.beginShutdown()) {
+                closeClaimedSession(managed);
+            }
+        } finally {
+            attempt.finish();
         }
-        observeCloseAndRenderer(
-                session,
-                closeFuture,
-                failure,
-                managed.shutdownCompletion()
-        );
     }
 
     private void handleRendererFailure(
-            Channel channel,
-            AudioSession session,
-            Throwable cause
+            ManagedSession managed,
+            Throwable cause,
+            ShutdownAttempt attempt
     ) {
-        ManagedSession managed = sessions.get(channel.id());
-        if(managed == null || managed.session() != session) {
-            return;
+        try {
+            Channel channel = managed.channel();
+            if(sessions.get(channel.id()) != managed) {
+                return;
+            }
+            Throwable failure = normalizeRendererFailure(cause);
+            attempt.record(failure, FailurePriority.RENDERER);
+            String detail = failure.getMessage() == null
+                    ? failure.getClass().getSimpleName()
+                    : failure.getMessage();
+            managed.session().onPipelineError(
+                    "Audio renderer failed: " + detail,
+                    failure
+            );
+            channel.close();
+        } finally {
+            attempt.finish();
         }
-        Throwable failure = normalizeRendererFailure(cause);
-        String detail = failure.getMessage() == null
-                ? failure.getClass().getSimpleName()
-                : failure.getMessage();
-        session.onPipelineError("Audio renderer failed: " + detail, failure);
-        channel.close();
     }
 
     private static Throwable normalizeRendererFailure(Throwable cause) {
@@ -374,58 +417,95 @@ public final class SessionManager {
         return completion;
     }
 
-    private static void completeAfterRenderer(
-            AudioSession session,
-            Throwable initialFailure,
-            CompletableFuture<Void> completion
-    ) {
-        session.rendererTermination().whenComplete((ignored, rendererFailure) -> {
-            complete(completion, appendFailure(initialFailure, rendererFailure));
+    private ShutdownAttempt beginShutdownAttempt(ManagedSession managed) {
+        trackShutdown(managed);
+        return managed.beginAttempt();
+    }
+
+    private static void closeClaimedSession(ManagedSession managed) {
+        ChannelFuture closeFuture;
+        try {
+            closeFuture = managed.channel().close();
+        } catch(Throwable closeInvocationFailure) {
+            managed.recordFailure(
+                    closeInvocationFailure,
+                    FailurePriority.CHANNEL_CLOSE
+            );
+            completeAfterRenderer(managed);
+            return;
+        }
+        observeCloseAndRenderer(managed, closeFuture);
+    }
+
+    private static void completeAfterRenderer(ManagedSession managed) {
+        managed.session().rendererTermination().whenComplete((ignored, rendererFailure) -> {
+            managed.recordFailure(
+                    rendererFailure,
+                    FailurePriority.RENDERER_TERMINATION
+            );
+            managed.finishBoundaries();
         });
     }
 
     private static void observeCloseAndRenderer(
-            AudioSession session,
-            ChannelFuture closeFuture,
-            Throwable requestFailure,
-            CompletableFuture<Void> completion
+            ManagedSession managed,
+            ChannelFuture closeFuture
     ) {
-        CompletableFuture<Throwable> channelOutcome = new CompletableFuture<>();
-        CompletableFuture<Throwable> rendererOutcome = new CompletableFuture<>();
-        AtomicReference<Throwable> closeFailures = new AtomicReference<>(requestFailure);
         AtomicBoolean closeHandled = new AtomicBoolean();
+        AtomicInteger remainingBoundaries = new AtomicInteger(2);
 
         GenericFutureListener<ChannelFuture> closeListener = close -> {
             if(!closeHandled.compareAndSet(false, true)) {
                 return;
             }
-            Throwable failure = appendFailure(
-                    closeFailures.get(),
-                    close.isSuccess() ? null : close.cause()
+            managed.recordFailure(
+                    close.isSuccess() ? null : close.cause(),
+                    FailurePriority.CHANNEL_CLOSE
             );
             try {
-                session.onChannelInactive();
+                managed.session().onChannelInactive();
             } catch(Throwable inactiveFailure) {
-                failure = appendFailure(failure, inactiveFailure);
+                managed.recordFailure(
+                        inactiveFailure,
+                        FailurePriority.COMPONENT_STOP
+                );
             }
-            channelOutcome.complete(failure);
+            finishBoundary(managed, remainingBoundaries);
         };
         try {
             closeFuture.addListener(closeListener);
         } catch(Throwable listenerFailure) {
-            closeFailures.updateAndGet(
-                    failure -> appendFailure(failure, listenerFailure)
+            managed.recordFailure(
+                    listenerFailure,
+                    FailurePriority.CHANNEL_CLOSE
             );
-            closeFuture.addListener(closeListener);
+            try {
+                closeFuture.addListener(closeListener);
+            } catch(Throwable repeatedListenerFailure) {
+                managed.recordFailure(
+                        repeatedListenerFailure,
+                        FailurePriority.CHANNEL_CLOSE
+                );
+                closeHandled.set(true);
+                finishBoundary(managed, remainingBoundaries);
+            }
         }
-        session.rendererTermination().whenComplete(
-                (ignored, rendererFailure) -> rendererOutcome.complete(rendererFailure)
-        );
-        channelOutcome.thenCombine(rendererOutcome, SessionManager::appendFailure)
-                .whenComplete((failure, combinationFailure) -> complete(
-                        completion,
-                        appendFailure(failure, combinationFailure)
-                ));
+        managed.session().rendererTermination().whenComplete((ignored, rendererFailure) -> {
+            managed.recordFailure(
+                    rendererFailure,
+                    FailurePriority.RENDERER_TERMINATION
+            );
+            finishBoundary(managed, remainingBoundaries);
+        });
+    }
+
+    private static void finishBoundary(
+            ManagedSession managed,
+            AtomicInteger remainingBoundaries
+    ) {
+        if(remainingBoundaries.decrementAndGet() == 0) {
+            managed.finishBoundaries();
+        }
     }
 
     private static Throwable appendFailure(Throwable primary, Throwable additional) {
@@ -469,11 +549,136 @@ public final class SessionManager {
         );
     }
 
+    private enum FailurePriority {
+        RENDERER(0),
+        SCHEDULING(1),
+        COMPONENT_STOP(2),
+        CHANNEL_CLOSE(3),
+        RENDERER_TERMINATION(4);
+
+        private final int rank;
+
+        FailurePriority(int rank) {
+            this.rank = rank;
+        }
+    }
+
+    private record FailureRecord(
+            Throwable failure,
+            FailurePriority priority,
+            long sequence
+    ) {}
+
+    private record CompletionDecision(boolean complete, Throwable failure) {
+        private static final CompletionDecision NONE =
+                new CompletionDecision(false, null);
+    }
+
+    private record PendingRendererFailure(
+            Throwable failure,
+            Throwable schedulingFailure
+    ) {}
+
+    private record PreparedRendererFailure(
+            Throwable failure,
+            ShutdownAttempt attempt
+    ) {}
+
+    private record OpenResult(
+            AudioSession session,
+            ManagedSession managed,
+            ManagedSession existing,
+            List<PreparedRendererFailure> pendingFailures
+    ) {}
+
+    private static final class SessionPublication {
+        private final Channel channel;
+        private final List<PendingRendererFailure> pendingFailures = new ArrayList<>();
+        private ManagedSession managed;
+        private boolean canceled;
+
+        private SessionPublication(Channel channel) {
+            this.channel = channel;
+        }
+
+        private Channel channel() {
+            return channel;
+        }
+
+        private synchronized ManagedSession managed() {
+            return managed;
+        }
+
+        private synchronized List<PendingRendererFailure> publish(
+                ManagedSession published
+        ) {
+            managed = published;
+            List<PendingRendererFailure> pending = List.copyOf(pendingFailures);
+            pendingFailures.clear();
+            return pending;
+        }
+
+        private synchronized void cancel() {
+            canceled = true;
+            pendingFailures.clear();
+        }
+
+        private synchronized ManagedSession defer(
+                Throwable failure,
+                Throwable schedulingFailure
+        ) {
+            if(managed != null) {
+                return managed;
+            }
+            if(canceled) {
+                return null;
+            }
+            pendingFailures.add(new PendingRendererFailure(
+                    failure,
+                    schedulingFailure
+            ));
+            return null;
+        }
+    }
+
+    private static final class ShutdownAttempt {
+        private final ManagedSession managed;
+        private final boolean active;
+        private final AtomicBoolean finished = new AtomicBoolean();
+
+        private ShutdownAttempt(ManagedSession managed, boolean active) {
+            this.managed = managed;
+            this.active = active;
+        }
+
+        private boolean active() {
+            return active;
+        }
+
+        private void record(Throwable failure, FailurePriority priority) {
+            if(!active || failure == null) {
+                return;
+            }
+            managed.recordFailure(failure, priority);
+        }
+
+        private void finish() {
+            if(active && finished.compareAndSet(false, true)) {
+                managed.finishAttempt();
+            }
+        }
+    }
+
     private static final class ManagedSession {
         private final Channel channel;
         private final AudioSession session;
-        private final AtomicBoolean shutdownStarted = new AtomicBoolean();
         private final CompletableFuture<Void> shutdownCompletion = new CompletableFuture<>();
+        private final List<FailureRecord> failures = new ArrayList<>();
+        private boolean shutdownStarted;
+        private boolean boundariesFinished;
+        private boolean completionSealed;
+        private int participants;
+        private long failureSequence;
 
         private ManagedSession(Channel channel, AudioSession session) {
             this.channel = channel;
@@ -488,12 +693,94 @@ public final class SessionManager {
             return session;
         }
 
-        private boolean beginShutdown() {
-            return shutdownStarted.compareAndSet(false, true);
+        private synchronized boolean beginShutdown() {
+            if(shutdownStarted) {
+                return false;
+            }
+            shutdownStarted = true;
+            return true;
         }
 
         private CompletableFuture<Void> shutdownCompletion() {
             return shutdownCompletion;
+        }
+
+        private synchronized ShutdownAttempt beginAttempt() {
+            if(completionSealed) {
+                return new ShutdownAttempt(this, false);
+            }
+            participants++;
+            return new ShutdownAttempt(this, true);
+        }
+
+        private void recordFailure(Throwable failure, FailurePriority priority) {
+            if(failure == null) {
+                return;
+            }
+            synchronized(this) {
+                if(completionSealed) {
+                    return;
+                }
+                for(FailureRecord recorded : failures) {
+                    if(recorded.failure() == failure) {
+                        return;
+                    }
+                }
+                failures.add(new FailureRecord(
+                        failure,
+                        priority,
+                        failureSequence++
+                ));
+            }
+        }
+
+        private void finishAttempt() {
+            CompletionDecision decision;
+            synchronized(this) {
+                participants--;
+                decision = prepareCompletion();
+            }
+            applyCompletion(decision);
+        }
+
+        private void finishBoundaries() {
+            CompletionDecision decision;
+            synchronized(this) {
+                boundariesFinished = true;
+                decision = prepareCompletion();
+            }
+            applyCompletion(decision);
+        }
+
+        private CompletionDecision prepareCompletion() {
+            if(completionSealed
+                    || !shutdownStarted
+                    || !boundariesFinished
+                    || participants != 0) {
+                return CompletionDecision.NONE;
+            }
+            completionSealed = true;
+            List<FailureRecord> ordered = new ArrayList<>(failures);
+            ordered.sort((first, second) -> {
+                int priority = Integer.compare(
+                        first.priority().rank,
+                        second.priority().rank
+                );
+                return priority != 0
+                        ? priority
+                        : Long.compare(first.sequence(), second.sequence());
+            });
+            Throwable aggregate = null;
+            for(FailureRecord record : ordered) {
+                aggregate = appendFailure(aggregate, record.failure());
+            }
+            return new CompletionDecision(true, aggregate);
+        }
+
+        private void applyCompletion(CompletionDecision decision) {
+            if(decision.complete()) {
+                complete(shutdownCompletion, decision.failure());
+            }
         }
     }
 }

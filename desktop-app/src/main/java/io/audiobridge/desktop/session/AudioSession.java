@@ -262,7 +262,7 @@ public final class AudioSession {
                 || state == SessionState.STREAMING;
     }
 
-    private void transition(SessionEvent event) {
+    private synchronized void transition(SessionEvent event) {
         SessionState next = switch(event) {
             case HANDSHAKE_RECEIVED -> requireState(event, SessionState.CONNECTED, SessionState.NEGOTIATING);
             case HANDSHAKE_ACCEPTED -> requireState(event, SessionState.NEGOTIATING, SessionState.READY);
