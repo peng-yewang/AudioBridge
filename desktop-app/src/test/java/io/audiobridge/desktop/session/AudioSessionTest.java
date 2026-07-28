@@ -6,6 +6,7 @@ import io.audiobridge.desktop.audio.renderer.ControllableAudioRenderer;
 import io.audiobridge.protocol.message.AudioPacket;
 import io.audiobridge.protocol.message.ControlPacket;
 import io.audiobridge.protocol.message.HandshakePacket;
+import io.audiobridge.protocol.message.HandshakeResponseStatus;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 import org.junit.jupiter.api.Test;
 
@@ -84,9 +85,12 @@ class AudioSessionTest {
                 new MutableTicker(1)
         );
 
-        session.onHandshake(handshake(48000, 2, 16));
+        HandshakeDecision decision = session.onHandshake(handshake(48000, 2, 16));
 
         assertAll(
+                () -> assertEquals(HandshakeResponseStatus.ACCEPTED, decision.status()),
+                () -> assertEquals(1L, decision.requestSequence()),
+                () -> assertFalse(decision.closeAfterWrite()),
                 () -> assertEquals(SessionState.READY, session.state()),
                 () -> assertTrue(pipeline.metrics().running()),
                 () -> assertTrue(renderer.pipelineRunningAtStart()),
@@ -109,13 +113,11 @@ class AudioSessionTest {
                 new MutableTicker(1)
         );
 
-        SessionException failure = assertThrows(
-                SessionException.class,
-                () -> session.onHandshake(handshake(48000, 2, 16))
-        );
+        HandshakeDecision decision = session.onHandshake(handshake(48000, 2, 16));
 
         assertAll(
-                () -> assertTrue(failure.getMessage().contains("renderer")),
+                () -> assertEquals(HandshakeResponseStatus.SERVER_ERROR, decision.status()),
+                () -> assertTrue(decision.closeAfterWrite()),
                 () -> assertEquals(SessionState.FAILED, session.state()),
                 () -> assertEquals(1, session.metrics().pipelineErrorCount()),
                 () -> assertFalse(pipeline.metrics().running()),
@@ -196,15 +198,15 @@ class AudioSessionTest {
         AudioSession session = session(renderer);
         session.onHandshake(handshake(48000, 2, 16));
 
-        SessionException error = assertThrows(
-                SessionException.class,
-                () -> session.onHandshake(handshake(48000, 2, 16))
-        );
+        HandshakeDecision decision = session.onHandshake(handshake(48000, 2, 16));
 
-        assertTrue(error.getMessage().contains("Duplicate handshake"));
-        assertEquals(SessionState.FAILED, session.state());
-        assertFalse(session.pipeline().metrics().running());
-        assertEquals(1, renderer.startCount());
+        assertAll(
+                () -> assertEquals(HandshakeResponseStatus.INVALID_STATE, decision.status()),
+                () -> assertTrue(decision.closeAfterWrite()),
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertFalse(session.pipeline().metrics().running()),
+                () -> assertEquals(1, renderer.startCount())
+        );
     }
 
     @Test
@@ -326,14 +328,17 @@ class AudioSessionTest {
     private static void assertHandshakeRejected(HandshakePacket packet, String reasonFragment) {
         AudioSession session = session(new MutableTicker(1));
 
-        SessionException error = assertThrows(
-                SessionException.class,
-                () -> session.onHandshake(packet)
-        );
+        HandshakeDecision decision = session.onHandshake(packet);
 
-        assertTrue(error.getMessage().toLowerCase().contains(reasonFragment));
-        assertEquals(SessionState.FAILED, session.state());
-        assertEquals(1, session.metrics().protocolErrorCount());
+        assertAll(
+                () -> assertEquals(HandshakeResponseStatus.UNSUPPORTED_AUDIO_FORMAT, decision.status()),
+                () -> assertTrue(decision.closeAfterWrite()),
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertEquals(1, session.metrics().protocolErrorCount()),
+                () -> assertTrue(
+                        session.metrics().failureReason().toLowerCase().contains(reasonFragment)
+                )
+        );
     }
 
     private static AudioSession readySession() {
