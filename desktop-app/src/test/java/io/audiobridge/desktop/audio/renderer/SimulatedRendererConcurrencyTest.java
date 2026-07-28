@@ -7,8 +7,13 @@ import io.audiobridge.protocol.message.AudioPacket;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.Locale;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -22,113 +27,241 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SimulatedRendererConcurrencyTest {
     private static final Duration PROFILE_TIMEOUT = Duration.ofSeconds(15);
+    private static final Duration PROFILE_BUDGET = Duration.ofSeconds(10);
     private static final int FRAME_BYTES = 4;
     private static final int PERIOD_FRAMES = 480;
     private static final int PERIOD_BYTES = PERIOD_FRAMES * FRAME_BYTES;
-    private static final int TOTAL_FRAMES = 100_320;
-    private static final int TOTAL_PERIODS = TOTAL_FRAMES / PERIOD_FRAMES;
-    private static final int PREBUFFER_PERIODS = 6;
+    private static final int ACTIVE_PHASES = 105;
+    private static final int PERIODS_PER_ACTIVE_PHASE = 2;
+    private static final int DRAIN_PHASES = 10;
+    private static final int TOTAL_FRAMES =
+            ACTIVE_PHASES * PERIODS_PER_ACTIVE_PHASE * PERIOD_FRAMES;
+    private static final long MAXIMUM_JITTER_NANOS = 500_000L;
 
     @Test
-    void oneProducerAndRendererPreserveAtLeastOneHundredThousandPatternedFrames() {
-        assertTimeoutPreemptively(PROFILE_TIMEOUT, () -> {
-            String sessionId = "short-profile";
-            String renderThreadName = "audiobridge-render-" + sessionId;
-            AudioPipeline pipeline = new AudioPipeline(PcmAudioFormat.DESKTOP_PCM, 19_200);
-            ManualClock clock = new ManualClock();
-            DeterministicWaitStrategy waitStrategy = new DeterministicWaitStrategy();
-            PatternCheckingOutput output = new PatternCheckingOutput(TOTAL_FRAMES);
-            AtomicReference<Throwable> rendererFailure = new AtomicReference<>();
-            AtomicReference<Throwable> producerFailure = new AtomicReference<>();
-            SimulatedAudioRenderer renderer = new SimulatedAudioRenderer(
-                    sessionId,
-                    pipeline,
-                    RendererConfig.stableDefault(),
-                    output,
-                    JitterSource.none(),
-                    clock,
-                    waitStrategy,
-                    rendererFailure::set
-            );
-            Thread producer = new Thread(
-                    () -> producePeriods(pipeline, clock, waitStrategy, producerFailure),
-                    "renderer-profile-producer"
-            );
+    void concurrentProducerAndRendererPreserveFramesWhileAllowingAccountedLoss() {
+        assertTimeoutPreemptively(PROFILE_TIMEOUT, () -> runProfile());
+    }
 
+    private static void runProfile() throws Throwable {
+        String sessionId = "short-profile";
+        String renderThreadName = "audiobridge-render-" + sessionId;
+        ProfileDeadline deadline = ProfileDeadline.after(PROFILE_BUDGET);
+        AudioPipeline pipeline = new AudioPipeline(PcmAudioFormat.DESKTOP_PCM, 19_200);
+        ManualClock clock = new ManualClock();
+        ConcurrentPhaseCoordinator coordinator = new ConcurrentPhaseCoordinator(deadline);
+        PatternCheckingOutput output = new PatternCheckingOutput(deadline);
+        DeterministicBoundedJitter jitter =
+                new DeterministicBoundedJitter(MAXIMUM_JITTER_NANOS);
+        AtomicReference<Throwable> rendererFailure = new AtomicReference<>();
+        AtomicReference<Throwable> producerFailure = new AtomicReference<>();
+        AtomicLong producedFrames = new AtomicLong();
+        SimulatedAudioRenderer renderer = new SimulatedAudioRenderer(
+                sessionId,
+                pipeline,
+                RendererConfig.stableDefault(),
+                output,
+                jitter,
+                clock,
+                coordinator,
+                rendererFailure::set
+        );
+        Thread producer = new Thread(
+                () -> produceConcurrentPeriods(
+                        pipeline,
+                        coordinator,
+                        output,
+                        producedFrames,
+                        producerFailure
+                ),
+                "renderer-profile-producer"
+        );
+
+        Throwable executionFailure = null;
+        try {
             pipeline.start();
             renderer.start();
             producer.start();
-            try {
-                assertTrue(output.awaitCompletion(10, TimeUnit.SECONDS));
-                producer.join(10_000);
-                assertFalse(producer.isAlive());
-            } finally {
-                producer.interrupt();
-                var termination = renderer.stop();
-                pipeline.stop();
-                producer.join(5_000);
-                termination.get(5, TimeUnit.SECONDS);
+            joinWithinBudget(producer, deadline);
+            if(producer.isAlive()) {
+                throw new AssertionError("Short-profile producer did not finish");
             }
+        } catch(Throwable failure) {
+            executionFailure = failure;
+        }
 
-            RendererMetrics rendererMetrics = renderer.metrics();
-            PcmRingBufferMetrics bufferMetrics = pipeline.metrics().buffer();
-            long missingFrames = output.lastFrameId() + 1 - output.nonSilenceFrames();
-            long explicitlyDroppedFrames = Math.addExact(
-                    bufferMetrics.overflowDroppedBytes(),
-                    bufferMetrics.contentionDroppedBytes()
-            ) / FRAME_BYTES;
+        Throwable cleanupFailure = cleanup(
+                producer,
+                renderer,
+                pipeline,
+                deadline
+        );
+        if(executionFailure != null) {
+            if(cleanupFailure != null && cleanupFailure != executionFailure) {
+                executionFailure.addSuppressed(cleanupFailure);
+            }
+            throw executionFailure;
+        }
+        if(cleanupFailure != null) {
+            throw cleanupFailure;
+        }
 
-            assertAll(
-                    () -> assertNull(producerFailure.get()),
-                    () -> assertNull(rendererFailure.get()),
-                    () -> assertNull(output.validationFailure()),
-                    () -> assertEquals(TOTAL_FRAMES, output.nonSilenceFrames()),
-                    () -> assertEquals(TOTAL_FRAMES - 1L, output.lastFrameId()),
-                    () -> assertTrue(missingFrames <= explicitlyDroppedFrames),
-                    () -> assertEquals(PERIOD_BYTES, output.retainedBytes()),
-                    () -> assertEquals(19_200, bufferMetrics.capacityBytes()),
-                    () -> assertTrue(bufferMetrics.bufferedBytes() <= bufferMetrics.capacityBytes()),
-                    () -> assertEquals(RendererState.STOPPED, rendererMetrics.state()),
-                    () -> assertFalse(rendererMetrics.threadAlive()),
-                    () -> assertTrue(renderer.termination().isDone()),
-                    () -> assertFalse(isThreadAlive(renderThreadName))
-            );
-        });
+        RendererMetrics rendererMetrics = renderer.metrics();
+        PcmRingBufferMetrics bufferMetrics = pipeline.metrics().buffer();
+        long droppedBytes = Math.addExact(
+                bufferMetrics.overflowDroppedBytes(),
+                bufferMetrics.contentionDroppedBytes()
+        );
+        long missingFrames = producedFrames.get() - output.nonSilenceFrames();
+        long accountedMissingFrames = Math.addExact(
+                droppedBytes,
+                bufferMetrics.bufferedBytes()
+        ) / FRAME_BYTES;
+        System.out.printf(
+                Locale.ROOT,
+                "short-renderer-profile produced.frames=%d output.frames=%d "
+                        + "overflow.dropped.bytes=%d contention.dropped.bytes=%d "
+                        + "final.buffered.bytes=%d concurrent.phases=%d%n",
+                producedFrames.get(),
+                output.nonSilenceFrames(),
+                bufferMetrics.overflowDroppedBytes(),
+                bufferMetrics.contentionDroppedBytes(),
+                bufferMetrics.bufferedBytes(),
+                coordinator.concurrentPhaseCount()
+        );
+
+        assertAll(
+                () -> assertNull(producerFailure.get()),
+                () -> assertNull(rendererFailure.get()),
+                () -> assertNull(output.validationFailure()),
+                () -> assertEquals(TOTAL_FRAMES, producedFrames.get()),
+                () -> assertTrue(producedFrames.get() >= 100_000),
+                () -> assertEquals(
+                        ACTIVE_PHASES + DRAIN_PHASES,
+                        coordinator.concurrentPhaseCount()
+                ),
+                () -> assertTrue(jitter.callCount() >= coordinator.concurrentPhaseCount()),
+                () -> assertTrue(jitter.maximumObservedNanos() > 0),
+                () -> assertTrue(jitter.maximumObservedNanos() <= MAXIMUM_JITTER_NANOS),
+                () -> assertTrue(droppedBytes > 0),
+                () -> assertEquals(missingFrames, accountedMissingFrames),
+                () -> assertEquals(0, bufferMetrics.bufferedBytes()),
+                () -> assertTrue(output.nonSilenceFrames() > 0),
+                () -> assertTrue(output.lastFrameId() < producedFrames.get()),
+                () -> assertEquals(PERIOD_BYTES, output.retainedBytes()),
+                () -> assertEquals(19_200, bufferMetrics.capacityBytes()),
+                () -> assertTrue(bufferMetrics.bufferedBytes() <= bufferMetrics.capacityBytes()),
+                () -> assertEquals(RendererState.STOPPED, rendererMetrics.state()),
+                () -> assertFalse(rendererMetrics.threadAlive()),
+                () -> assertTrue(renderer.termination().isDone()),
+                () -> assertFalse(isThreadAlive(renderThreadName))
+        );
     }
 
-    private static void producePeriods(
+    private static void produceConcurrentPeriods(
             AudioPipeline pipeline,
-            ManualClock clock,
-            DeterministicWaitStrategy waitStrategy,
+            ConcurrentPhaseCoordinator coordinator,
+            PatternCheckingOutput output,
+            AtomicLong producedFrames,
             AtomicReference<Throwable> producerFailure
     ) {
         byte[] period = new byte[PERIOD_BYTES];
+        long sequence = 0;
         try {
-            for(int periodIndex = 0; periodIndex < TOTAL_PERIODS; periodIndex++) {
-                waitStrategy.awaitCycleRequest();
-                encodePeriod(period, periodIndex * PERIOD_FRAMES);
-                pipeline.accept(new AudioPacket(
-                        periodIndex,
-                        periodIndex * 10_000L,
-                        48_000,
-                        (byte) 2,
-                        (short) 10,
-                        period
-                ));
-                waitStrategy.releaseCycle(clock);
+            for(int phase = 0; phase < ACTIVE_PHASES; phase++) {
+                coordinator.beginProducerPhase();
+                for(int write = 0; write < PERIODS_PER_ACTIVE_PHASE; write++) {
+                    encodePeriod(period, producedFrames.get());
+                    pipeline.accept(new AudioPacket(
+                            sequence,
+                            sequence * 10_000L,
+                            48_000,
+                            (byte) 2,
+                            (short) 10,
+                            period
+                    ));
+                    producedFrames.addAndGet(PERIOD_FRAMES);
+                    sequence++;
+                }
+                output.awaitRenderedPhase();
             }
-            for(int drainIndex = 0; drainIndex < PREBUFFER_PERIODS - 1; drainIndex++) {
-                waitStrategy.awaitCycleRequest();
-                waitStrategy.releaseCycle(clock);
+            for(int phase = 0; phase < DRAIN_PHASES; phase++) {
+                coordinator.beginProducerPhase();
+                output.awaitRenderedPhase();
             }
         } catch(Throwable failure) {
             producerFailure.set(failure);
         }
     }
 
-    private static void encodePeriod(byte[] period, int firstFrameId) {
+    private static Throwable cleanup(
+            Thread producer,
+            SimulatedAudioRenderer renderer,
+            AudioPipeline pipeline,
+            ProfileDeadline deadline
+    ) {
+        Throwable failure = null;
+        boolean interrupted = false;
+        producer.interrupt();
+
+        CompletableFuture<Void> termination = null;
+        try {
+            termination = renderer.stop();
+        } catch(Throwable stopFailure) {
+            failure = appendFailure(failure, stopFailure);
+        }
+        try {
+            pipeline.stop();
+        } catch(Throwable stopFailure) {
+            failure = appendFailure(failure, stopFailure);
+        }
+        try {
+            joinWithinBudget(producer, deadline);
+            if(producer.isAlive()) {
+                failure = appendFailure(
+                        failure,
+                        new AssertionError("Producer survived short-profile cleanup")
+                );
+            }
+        } catch(InterruptedException interruptedFailure) {
+            interrupted = true;
+            failure = appendFailure(failure, interruptedFailure);
+        }
+        if(termination != null) {
+            try {
+                termination.get(deadline.remainingOrOneNanosecond(), TimeUnit.NANOSECONDS);
+            } catch(InterruptedException interruptedFailure) {
+                interrupted = true;
+                failure = appendFailure(failure, interruptedFailure);
+            } catch(Throwable terminationFailure) {
+                failure = appendFailure(failure, terminationFailure);
+            }
+        }
+        if(interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return failure;
+    }
+
+    private static Throwable appendFailure(Throwable aggregate, Throwable additional) {
+        if(aggregate == null) {
+            return additional;
+        }
+        if(aggregate != additional) {
+            aggregate.addSuppressed(additional);
+        }
+        return aggregate;
+    }
+
+    private static void joinWithinBudget(Thread thread, ProfileDeadline deadline)
+            throws InterruptedException {
+        long remainingNanos = deadline.remainingOrOneNanosecond();
+        thread.join(Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
+    }
+
+    private static void encodePeriod(byte[] period, long firstFrameId) {
         for(int frameOffset = 0; frameOffset < PERIOD_FRAMES; frameOffset++) {
-            int frameId = firstFrameId + frameOffset;
+            int frameId = Math.toIntExact(firstFrameId + frameOffset);
             int byteOffset = frameOffset * FRAME_BYTES;
             byte low = (byte) frameId;
             byte middle = (byte) (frameId >>> 8);
@@ -149,6 +282,22 @@ class SimulatedRendererConcurrencyTest {
                 .anyMatch(thread -> thread.isAlive() && threadName.equals(thread.getName()));
     }
 
+    private static final class ProfileDeadline {
+        private final long deadlineNanos;
+
+        private ProfileDeadline(long deadlineNanos) {
+            this.deadlineNanos = deadlineNanos;
+        }
+
+        private static ProfileDeadline after(Duration budget) {
+            return new ProfileDeadline(Math.addExact(System.nanoTime(), budget.toNanos()));
+        }
+
+        private long remainingOrOneNanosecond() {
+            return Math.max(1L, deadlineNanos - System.nanoTime());
+        }
+    }
+
     private static final class ManualClock implements RendererClock {
         private final AtomicLong nowNanos = new AtomicLong();
 
@@ -162,46 +311,91 @@ class SimulatedRendererConcurrencyTest {
         }
     }
 
-    private static final class DeterministicWaitStrategy implements RenderWaitStrategy {
-        private final Semaphore cycleRequests = new Semaphore(0);
-        private final Semaphore cycleReleases = new Semaphore(0);
-        private final AtomicLong deadlineNanos = new AtomicLong();
+    private static final class ConcurrentPhaseCoordinator implements RenderWaitStrategy {
+        private final ProfileDeadline deadline;
+        private final AtomicLong concurrentPhaseCount = new AtomicLong();
+        private final CyclicBarrier phaseStart = new CyclicBarrier(
+                2,
+                concurrentPhaseCount::incrementAndGet
+        );
+
+        private ConcurrentPhaseCoordinator(ProfileDeadline deadline) {
+            this.deadline = deadline;
+        }
 
         @Override
         public void awaitUntil(
-                long requestedDeadlineNanos,
-                RendererClock ignored,
+                long deadlineNanos,
+                RendererClock clock,
                 BooleanSupplier stopRequested
         ) {
-            deadlineNanos.set(requestedDeadlineNanos);
-            cycleRequests.release();
             try {
-                cycleReleases.acquire();
+                phaseStart.await(
+                        deadline.remainingOrOneNanosecond(),
+                        TimeUnit.NANOSECONDS
+                );
+                ((ManualClock) clock).set(deadlineNanos);
             } catch(InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
+            } catch(BrokenBarrierException | TimeoutException phaseFailure) {
+                if(!stopRequested.getAsBoolean()) {
+                    throw new IllegalStateException("Renderer phase did not start", phaseFailure);
+                }
             }
         }
 
-        private void awaitCycleRequest() throws InterruptedException {
-            cycleRequests.acquire();
+        private void beginProducerPhase()
+                throws InterruptedException, BrokenBarrierException, TimeoutException {
+            phaseStart.await(
+                    deadline.remainingOrOneNanosecond(),
+                    TimeUnit.NANOSECONDS
+            );
         }
 
-        private void releaseCycle(ManualClock clock) {
-            clock.set(deadlineNanos.get());
-            cycleReleases.release();
+        private long concurrentPhaseCount() {
+            return concurrentPhaseCount.get();
+        }
+    }
+
+    private static final class DeterministicBoundedJitter implements JitterSource {
+        private final long upperBoundExclusive;
+        private final AtomicLong callCount = new AtomicLong();
+        private final AtomicLong maximumObservedNanos = new AtomicLong();
+
+        private DeterministicBoundedJitter(long maximumJitterNanos) {
+            upperBoundExclusive = Math.addExact(maximumJitterNanos, 1L);
+        }
+
+        @Override
+        public long delayNanos(long cycleIndex) {
+            long delayNanos = Math.floorMod(
+                    Math.addExact(Math.multiplyExact(cycleIndex, 104_729L), 17L),
+                    upperBoundExclusive
+            );
+            callCount.incrementAndGet();
+            maximumObservedNanos.accumulateAndGet(delayNanos, Math::max);
+            return delayNanos;
+        }
+
+        private long callCount() {
+            return callCount.get();
+        }
+
+        private long maximumObservedNanos() {
+            return maximumObservedNanos.get();
         }
     }
 
     private static final class PatternCheckingOutput implements PcmOutput {
         private final byte[] retainedPeriod = new byte[PERIOD_BYTES];
-        private final long expectedFrames;
-        private final Semaphore complete = new Semaphore(0);
+        private final ProfileDeadline deadline;
+        private final Semaphore renderedPhases = new Semaphore(0);
         private final AtomicReference<Throwable> validationFailure = new AtomicReference<>();
         private long nonSilenceFrames;
         private long lastFrameId = -1;
 
-        private PatternCheckingOutput(long expectedFrames) {
-            this.expectedFrames = expectedFrames;
+        private PatternCheckingOutput(ProfileDeadline deadline) {
+            this.deadline = deadline;
         }
 
         @Override
@@ -237,17 +431,24 @@ class SimulatedRendererConcurrencyTest {
                     lastFrameId = frameId;
                     nonSilenceFrames++;
                 }
-                if(nonSilenceFrames >= expectedFrames) {
-                    complete.release();
-                }
             } catch(Throwable failure) {
                 validationFailure.compareAndSet(null, failure);
-                complete.release();
+            } finally {
+                renderedPhases.release();
             }
         }
 
-        private boolean awaitCompletion(long timeout, TimeUnit unit) throws InterruptedException {
-            return complete.tryAcquire(timeout, unit);
+        private void awaitRenderedPhase() throws InterruptedException {
+            if(!renderedPhases.tryAcquire(
+                    deadline.remainingOrOneNanosecond(),
+                    TimeUnit.NANOSECONDS
+            )) {
+                throw new AssertionError("Renderer did not complete the concurrent phase");
+            }
+            Throwable failure = validationFailure.get();
+            if(failure != null) {
+                throw new AssertionError("Renderer output validation failed", failure);
+            }
         }
 
         private Throwable validationFailure() {

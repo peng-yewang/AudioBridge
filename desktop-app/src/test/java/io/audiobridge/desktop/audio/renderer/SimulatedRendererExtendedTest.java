@@ -69,6 +69,28 @@ class SimulatedRendererExtendedTest {
     }
 
     @Test
+    void sampleDeadlineOffsetsAvoidOverflowAtLongBoundary() {
+        assertAll(
+                () -> assertEquals(
+                        768_614_336_404_564_650L,
+                        sampleOffsetNanos(Long.MAX_VALUE, 1, 12)
+                ),
+                () -> assertEquals(
+                        4_611_686_018_427_387_903L,
+                        sampleOffsetNanos(Long.MAX_VALUE, 6, 12)
+                ),
+                () -> assertEquals(
+                        8_454_757_700_450_211_156L,
+                        sampleOffsetNanos(Long.MAX_VALUE, 11, 12)
+                ),
+                () -> assertEquals(
+                        Long.MAX_VALUE,
+                        sampleOffsetNanos(Long.MAX_VALUE, 12, 12)
+                )
+        );
+    }
+
+    @Test
     @Tag("extended")
     void productionTimingRemainsBoundedForConfiguredDuration() {
         long durationMinutes = configuredDurationMinutes();
@@ -119,7 +141,7 @@ class SimulatedRendererExtendedTest {
             for(int sampleIndex = 1; sampleIndex <= SAMPLE_COUNT; sampleIndex++) {
                 long sampleDeadline = Math.addExact(
                         startedAtNanos,
-                        durationNanos * sampleIndex / SAMPLE_COUNT
+                        sampleOffsetNanos(durationNanos, sampleIndex, SAMPLE_COUNT)
                 );
                 parkUntil(sampleDeadline);
                 usedHeapSamples[sampleIndex - 1] =
@@ -204,6 +226,19 @@ class SimulatedRendererExtendedTest {
         long first = samples[WARMUP_SAMPLE_COUNT];
         long growth = samples[samples.length - 1] - first;
         return growth > RETAINED_GROWTH_BYTES && growth > first / 4;
+    }
+
+    private static long sampleOffsetNanos(
+            long durationNanos,
+            int sampleIndex,
+            int sampleCount
+    ) {
+        long wholeSampleNanos = durationNanos / sampleCount;
+        long remainderNanos = durationNanos % sampleCount;
+        return Math.addExact(
+                Math.multiplyExact(wholeSampleNanos, sampleIndex),
+                Math.multiplyExact(remainderNanos, (long) sampleIndex) / sampleCount
+        );
     }
 
     private static void produceAtPcmCadence(
