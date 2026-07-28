@@ -1,7 +1,7 @@
 # AudioBridge Desktop Class Design
 
 > Runtime: Java 21
-> Desktop Audio Core status: implemented
+> Simulated Renderer status: implemented
 > Last updated: 2026-07-28
 
 ## 1. Current package structure
@@ -19,8 +19,7 @@ io.audiobridge.desktop
 ├── session
 │   ├── SessionManager
 │   ├── AudioSession
-│   ├── SessionState
-│   ├── SessionEvent
+│   ├── SessionState / SessionEvent
 │   ├── SessionMetrics
 │   └── SessionException
 └── audio
@@ -28,81 +27,139 @@ io.audiobridge.desktop
     ├── buffer
     │   ├── PcmRingBuffer
     │   └── PcmRingBufferMetrics
-    └── pipeline
-        ├── AudioPipeline
-        └── AudioPipelineMetrics
+    ├── pipeline
+    │   ├── AudioPipeline
+    │   └── AudioPipelineMetrics
+    └── renderer
+        ├── AudioRenderer / AudioRendererFactory
+        ├── SimulatedAudioRenderer
+        ├── RendererConfig / RendererState / RendererMetrics
+        ├── PcmRenderCycle
+        ├── PcmOutput / DiscardingPcmOutput
+        ├── RendererClock / RenderWaitStrategy
+        ├── ParkingRenderWaitStrategy / JitterSource
+        └── RendererBenchmarkReport
 ```
 
-UI, native audio, device selection, renderer, configuration, and jitter-buffer
-classes in older diagrams remain targets rather than current classes.
+UI, native audio, device selection, configuration persistence, and WASAPI
+classes remain targets rather than current classes.
 
 ## 2. Network classes
 
-`AudioServer` owns the Netty boss/worker groups and listening channel. Its
-startup rolls resources back on bind failure; shutdown closes the listener,
-sessions, client channels, and EventLoops idempotently.
+`AudioServer` owns the Netty boss/worker groups, listening channel, and client
+Channel group. Startup rolls resources back on bind failure; shutdown closes
+the listener, Sessions, clients, and EventLoops idempotently.
 
 `NettyInitializer` installs `PacketDecoder`, `PacketEncoder`, and one
-`AudioChannelHandler` per channel.
-
-`AudioChannelHandler` is only a router:
+`AudioChannelHandler` per Channel. The handler remains a packet router:
 
 ```text
-HANDSHAKE -> AudioSession
+HANDSHAKE -> AudioSession -> Pipeline/Renderer start
 AUDIO     -> AudioSession -> AudioPipeline
 HEARTBEAT -> AudioSession activity
 CONTROL   -> AudioSession control policy
 ```
 
-It creates the session on activation, removes it on inactivity, and marks then
-closes failed channels. It never calls an audio device.
+It creates the Session on activation, removes it on inactivity, and marks then
+closes failed Channels. It never accesses an audio device and does not wait for
+Renderer termination.
 
-## 3. Session classes
+## 3. Session ownership and shutdown
 
 `SessionManager` owns `ChannelId -> ManagedSession(Channel, AudioSession)`.
-The default per-session buffer capacity is 19200 bytes. Packet routing is by
-decoded packet class; an unknown class is a protocol failure.
-Server-wide close is enqueued on each owning Channel EventLoop and exposes an
-aggregate `CompletableFuture`; only `AudioServer.stop` waits for it from the
-application shutdown thread.
+Each `AudioSession` owns its negotiated format, state machine, `AudioPipeline`,
+and exactly one `AudioRenderer`. The default factory creates a
+`SimulatedAudioRenderer` with stable defaults, no injected jitter, and a
+`DiscardingPcmOutput`.
 
-`AudioSession` owns the event-driven state machine, negotiated fixed format,
-pipeline lifecycle, activity time, error reason, and immutable metrics. State
-is observable but cannot be assigned externally.
+A legal first handshake transitions the Session through negotiation to
+`READY`, starts the Pipeline, and starts the Renderer. First legal AUDIO moves
+the Session to `STREAMING`. A Renderer-thread failure is posted to the owning
+Channel EventLoop and becomes a Pipeline-error Session failure; the Channel is
+then closed.
 
-Normal close finishes in `CLOSED`; protocol/pipeline failure remains `FAILED`.
-Both stop the pipeline, and manager removal releases the session graph.
+Normal close finishes in `CLOSED`; protocol/Pipeline failure remains `FAILED`.
+Both stop the Pipeline and signal Renderer stop idempotently. Renderer stop is
+non-blocking and exposes a termination future.
 
-## 4. Audio classes
+Each managed Session has one shared shutdown completion. Concurrent
+`closeAll()` calls and Channel-inactive races reuse that completion and select
+one owner for closing. Completion aggregates the Channel close future and
+Renderer termination and preserves stop/close/termination failures. Only the
+application shutdown boundary may wait; EventLoop tasks never call `join` or
+block on those futures.
 
-`PcmAudioFormat` is the immutable format model. The only accepted value is PCM
-48000 Hz, two-channel, signed 16-bit little-endian.
+`SessionMetrics` composes Session state/activity/error counters with immutable
+Pipeline and Renderer snapshots.
 
-`AudioPipeline` validates decoded `AudioPacket` metadata and alignment, owns the
-bounded ring buffer, and exposes non-waiting reads plus immutable metrics. It
-does not depend on Netty or platform APIs. A non-waiting shared lifecycle lock
-guards `accept`; exclusive lifecycle operations prevent writes after a
-completed `stop/reset`.
+## 4. Audio pipeline and buffer classes
 
-`PcmRingBuffer` is a fixed `byte[]` with a non-fair lock. Normal producer and
-consumer methods use `tryLock`, support wraparound without temporary arrays,
-drop oldest aligned data on overflow, and account separately for overflow and
-lock-contention loss.
+`PcmAudioFormat` is immutable. The only accepted format is PCM 48000 Hz,
+stereo, signed 16-bit little-endian, with a four-byte sample frame.
 
-## 5. Dependency and thread rules
+`AudioPipeline` validates decoded packet metadata/alignment, owns the fixed
+RingBuffer, and exposes non-waiting reads plus immutable metrics. It does not
+depend on Netty or platform APIs. A non-waiting shared lifecycle lock guards
+packet acceptance; exclusive lifecycle operations prevent writes after a
+completed stop/reset.
+
+`PcmRingBuffer` owns one fixed `byte[]` and uses a non-fair `tryLock`. It
+supports aligned wraparound without temporary arrays, drops oldest complete
+frames on overflow, drops a complete incoming write on producer contention,
+and returns zero on consumer contention. Default capacity is 19200 bytes
+(100 ms).
+
+## 5. Renderer classes
+
+`AudioRenderer` defines idempotent `start`, asynchronous `stop`, shared
+`termination`, and `metrics`. `AudioRendererFactory` lets Session tests inject
+controllable implementations while production constructs one Renderer per
+Session.
+
+`RendererConfig.stableDefault()` defines a 480-frame/1920-byte/10 ms period,
+2880-frame/11520-byte/60 ms prebuffer, stable rebuffer-on-underflow, and bounded
+parking slices. Configuration validation rejects a prebuffer larger than the
+19200-byte Pipeline capacity.
+
+`PcmRenderCycle` owns one reusable period array. It waits for the prebuffer
+threshold without consuming PCM, reads one period while running, zero-fills
+missing bytes, and re-enters prebuffering after underflow in stable mode. The
+cycle always sends exactly 1920 bytes to `PcmOutput`.
+
+`SimulatedAudioRenderer` owns one named platform thread and schedules using
+absolute monotonic deadlines. It advances one period when on time and
+reanchors after a full-period miss rather than performing burst catch-up.
+`JitterSource` affects only the wait deadline. `ParkingRenderWaitStrategy`
+parks in bounded slices and rechecks stop/interrupt.
+
+`DiscardingPcmOutput` is the current headless sink. It proves consumption and
+lifecycle behavior but does not play audio. `PcmOutput` is the intended
+platform-isolation seam for a future WASAPI backend.
+
+`RendererMetrics` reports lifecycle, cycle/byte/silence/underflow/rebuffer,
+deadline, occupancy, timestamp, and failure information.
+`RendererBenchmarkReport` formats explicitly supplied bounded snapshots; it
+does not sample the JVM or allocate on the render path.
+
+## 6. Dependency and thread rules
 
 ```text
-Netty handler -> SessionManager -> AudioSession -> AudioPipeline -> PcmRingBuffer
+Netty EventLoop -> SessionManager -> AudioSession -> AudioPipeline -> PcmRingBuffer
+                                              |
+                                              +-> dedicated Renderer -> PcmOutput
 ```
 
-- Protocol decoding and current packet routing execute on the Netty EventLoop.
-- The future renderer reads only through `AudioPipeline`/`PcmRingBuffer`.
-- Network code must not depend on JavaFX, JNA, WASAPI, or a renderer.
-- Lifecycle cleanup is idempotent.
-- Server shutdown may wait only outside a channel EventLoop.
+- Protocol decode and packet routing execute on the Netty EventLoop.
+- One Renderer thread consumes each successfully negotiated Session Pipeline.
+- Network code does not call JavaFX, JNA, WASAPI, or a device backend.
+- Render cycles do not wait for PCM, log per period, or allocate temporary PCM
+  arrays.
+- Lifecycle cleanup and stop are idempotent; EventLoop code only signals stop.
+- Server shutdown may wait only outside a Channel EventLoop.
 
-## 6. Deferred classes
+## 7. Deferred classes and capabilities
 
-`AudioRenderer`, `WasapiRenderer`, `WasapiClient`, device/configuration/UI
-classes, jitter buffering, and Android components are deliberately absent in
-this phase.
+`WasapiOutput`/native client/device enumeration, JavaFX UI, Android capture and
+sender, UDP Discovery, HandshakeResponse, heartbeat scheduling/timeout, and
+automatic reconnection are deliberately absent. AudioBridge Protocol v1 is not
+frozen, and this milestone makes no wire-protocol change.
