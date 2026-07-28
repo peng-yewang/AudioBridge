@@ -90,7 +90,7 @@ public final class SessionManager {
             }
             if(!result.pendingFailures().isEmpty()) {
                 for(PreparedRendererFailure pending : result.pendingFailures()) {
-                    handleRejectedRendererFailure(
+                    handleRendererFailure(
                             result.managed(),
                             pending.attempt(),
                             normalizeRendererFailure(pending.failure())
@@ -124,7 +124,7 @@ public final class SessionManager {
                 PcmAudioFormat.DESKTOP_PCM,
                 pipelineCapacityBytes
         );
-        SessionPublication publication = new SessionPublication(channel);
+        SessionPublication publication = new SessionPublication();
         AudioRenderer renderer = Objects.requireNonNull(
                 rendererFactory.create(
                         sessionId,
@@ -140,19 +140,16 @@ public final class SessionManager {
             publication.cancel();
             return new OpenResult(session, managed, existing, List.of());
         }
-        List<PendingRendererFailure> pendingFailures = publication.publish(managed);
+        List<Throwable> pendingFailures = publication.publish(managed);
         List<PreparedRendererFailure> preparedFailures = new ArrayList<>(
                 pendingFailures.size()
         );
-        for(PendingRendererFailure pending : pendingFailures) {
+        for(Throwable pending : pendingFailures) {
             ShutdownAttempt attempt = beginShutdownAttempt(managed);
-            attempt.record(
-                    normalizeRendererFailure(pending.failure()),
-                    FailurePriority.RENDERER
-            );
-            attempt.record(pending.schedulingFailure(), FailurePriority.SCHEDULING);
+            Throwable rendererFailure = normalizeRendererFailure(pending);
+            attempt.record(rendererFailure, FailurePriority.RENDERER);
             preparedFailures.add(new PreparedRendererFailure(
-                    pending.failure(),
+                    rendererFailure,
                     attempt
             ));
         }
@@ -292,62 +289,35 @@ public final class SessionManager {
             SessionPublication publication,
             Throwable failure
     ) {
-        ManagedSession managed = publication.managed();
+        ManagedSession managed = publication.defer(failure);
         if(managed == null) {
-            postUnpublishedRendererFailure(publication, failure);
             return;
         }
+        dispatchRendererFailure(managed, failure);
+    }
 
+    private void dispatchRendererFailure(
+            ManagedSession managed,
+            Throwable failure
+    ) {
+        Throwable rendererFailure = normalizeRendererFailure(failure);
         ShutdownAttempt attempt = beginShutdownAttempt(managed);
+        attempt.record(rendererFailure, FailurePriority.RENDERER);
         try {
             managed.channel().eventLoop().execute(
-                    () -> handleRendererFailure(managed, failure, attempt)
+                    () -> handleRendererFailure(
+                            managed,
+                            attempt,
+                            rendererFailure
+                    )
             );
         } catch(RuntimeException schedulingFailure) {
-            Throwable rendererFailure = normalizeRendererFailure(failure);
-            attempt.record(rendererFailure, FailurePriority.RENDERER);
             attempt.record(schedulingFailure, FailurePriority.SCHEDULING);
-            handleRejectedRendererFailure(managed, attempt, rendererFailure);
+            handleRendererFailure(managed, attempt, rendererFailure);
         }
     }
 
-    private void postUnpublishedRendererFailure(
-            SessionPublication publication,
-            Throwable failure
-    ) {
-        try {
-            publication.channel().eventLoop().execute(
-                    () -> dispatchPublishedRendererFailure(publication, failure)
-            );
-        } catch(RuntimeException schedulingFailure) {
-            ManagedSession managed = publication.defer(
-                    failure,
-                    schedulingFailure
-            );
-            if(managed == null) {
-                return;
-            }
-            ShutdownAttempt attempt = beginShutdownAttempt(managed);
-            Throwable rendererFailure = normalizeRendererFailure(failure);
-            attempt.record(rendererFailure, FailurePriority.RENDERER);
-            attempt.record(schedulingFailure, FailurePriority.SCHEDULING);
-            handleRejectedRendererFailure(managed, attempt, rendererFailure);
-        }
-    }
-
-    private void dispatchPublishedRendererFailure(
-            SessionPublication publication,
-            Throwable failure
-    ) {
-        ManagedSession managed = publication.defer(failure, null);
-        if(managed == null) {
-            return;
-        }
-        ShutdownAttempt attempt = beginShutdownAttempt(managed);
-        handleRendererFailure(managed, failure, attempt);
-    }
-
-    private void handleRejectedRendererFailure(
+    private void handleRendererFailure(
             ManagedSession managed,
             ShutdownAttempt attempt,
             Throwable failure
@@ -371,31 +341,6 @@ public final class SessionManager {
             if(sessions.remove(channel.id(), managed) && managed.beginShutdown()) {
                 closeClaimedSession(managed);
             }
-        } finally {
-            attempt.finish();
-        }
-    }
-
-    private void handleRendererFailure(
-            ManagedSession managed,
-            Throwable cause,
-            ShutdownAttempt attempt
-    ) {
-        try {
-            Channel channel = managed.channel();
-            if(sessions.get(channel.id()) != managed) {
-                return;
-            }
-            Throwable failure = normalizeRendererFailure(cause);
-            attempt.record(failure, FailurePriority.RENDERER);
-            String detail = failure.getMessage() == null
-                    ? failure.getClass().getSimpleName()
-                    : failure.getMessage();
-            managed.session().onPipelineError(
-                    "Audio renderer failed: " + detail,
-                    failure
-            );
-            channel.close();
         } finally {
             attempt.finish();
         }
@@ -513,6 +458,14 @@ public final class SessionManager {
             return additional;
         }
         if(additional != null && additional != primary) {
+            if(additional.getCause() == primary) {
+                return primary;
+            }
+            for(Throwable suppressed : additional.getSuppressed()) {
+                if(suppressed == primary) {
+                    return primary;
+                }
+            }
             for(Throwable suppressed : primary.getSuppressed()) {
                 if(suppressed == additional) {
                     return primary;
@@ -574,11 +527,6 @@ public final class SessionManager {
                 new CompletionDecision(false, null);
     }
 
-    private record PendingRendererFailure(
-            Throwable failure,
-            Throwable schedulingFailure
-    ) {}
-
     private record PreparedRendererFailure(
             Throwable failure,
             ShutdownAttempt attempt
@@ -592,28 +540,15 @@ public final class SessionManager {
     ) {}
 
     private static final class SessionPublication {
-        private final Channel channel;
-        private final List<PendingRendererFailure> pendingFailures = new ArrayList<>();
+        private final List<Throwable> pendingFailures = new ArrayList<>();
         private ManagedSession managed;
         private boolean canceled;
 
-        private SessionPublication(Channel channel) {
-            this.channel = channel;
-        }
-
-        private Channel channel() {
-            return channel;
-        }
-
-        private synchronized ManagedSession managed() {
-            return managed;
-        }
-
-        private synchronized List<PendingRendererFailure> publish(
+        private synchronized List<Throwable> publish(
                 ManagedSession published
         ) {
             managed = published;
-            List<PendingRendererFailure> pending = List.copyOf(pendingFailures);
+            List<Throwable> pending = List.copyOf(pendingFailures);
             pendingFailures.clear();
             return pending;
         }
@@ -623,20 +558,14 @@ public final class SessionManager {
             pendingFailures.clear();
         }
 
-        private synchronized ManagedSession defer(
-                Throwable failure,
-                Throwable schedulingFailure
-        ) {
+        private synchronized ManagedSession defer(Throwable failure) {
             if(managed != null) {
                 return managed;
             }
             if(canceled) {
                 return null;
             }
-            pendingFailures.add(new PendingRendererFailure(
-                    failure,
-                    schedulingFailure
-            ));
+            pendingFailures.add(failure);
             return null;
         }
     }
@@ -721,8 +650,16 @@ public final class SessionManager {
                 if(completionSealed) {
                     return;
                 }
-                for(FailureRecord recorded : failures) {
+                for(int index = 0; index < failures.size(); index++) {
+                    FailureRecord recorded = failures.get(index);
                     if(recorded.failure() == failure) {
+                        if(priority.rank < recorded.priority().rank) {
+                            failures.set(index, new FailureRecord(
+                                    failure,
+                                    priority,
+                                    recorded.sequence()
+                            ));
+                        }
                         return;
                     }
                 }

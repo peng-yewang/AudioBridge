@@ -334,7 +334,7 @@ class SessionManagerTest {
     }
 
     @Test
-    void synchronousFactoryRendererFailureSurvivesPrePublicationExecuteRejection() {
+    void synchronousFactoryRendererFailureDoesNotRequireEventLoopScheduling() {
         IllegalStateException rendererFailure = new IllegalStateException(
                 "factory-time renderer failure"
         );
@@ -384,7 +384,7 @@ class SessionManagerTest {
             CompletionException aggregate = assertThrows(CompletionException.class, close::join);
             assertSame(rendererFailure, aggregate.getCause());
             assertEquals(
-                    List.of(schedulingFailure, closeFailure, terminationFailure),
+                    List.of(closeFailure, terminationFailure),
                     List.of(rendererFailure.getSuppressed())
             );
         } finally {
@@ -476,6 +476,147 @@ class SessionManagerTest {
             manager.closeAll().handle((ignored, failure) -> null).join();
             boundary.finishAndReleaseAll();
         }
+    }
+
+    @Test
+    void acceptedRendererFailureQueuedBehindInactiveOwnerStillFailsSharedShutdown() {
+        IllegalStateException rendererFailure = new IllegalStateException("render loop failed");
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = new SessionManager(factory(renderer));
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        AudioSession session = manager.open(boundary.channel());
+
+        renderer.reportFailure(rendererFailure);
+        manager.channelInactive(boundary.channel().id());
+        CompletableFuture<Void> close = manager.closeAll();
+        renderer.completeTermination();
+        assertFalse(close.isDone());
+        boundary.runPendingTasks();
+
+        CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+        assertSame(rendererFailure, aggregate.getCause());
+        assertEquals(0, rendererFailure.getSuppressed().length);
+        assertEquals(SessionState.CLOSED, session.state());
+        assertEquals(0, manager.size());
+        assertEquals(0, boundary.closeCount());
+        boundary.finishAndReleaseAll();
+    }
+
+    @Test
+    void acceptedRendererFailureOwnsCleanupAndAggregatesEveryBoundaryFailure() {
+        IllegalStateException rendererFailure = new IllegalStateException("render loop failed");
+        UnsupportedOperationException stopFailure = new UnsupportedOperationException(
+                "renderer stop failed"
+        );
+        IllegalArgumentException closeFailure = new IllegalArgumentException("close failed");
+        IllegalStateException terminationFailure = new IllegalStateException(
+                "renderer termination failed"
+        );
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer()
+                .failStopWith(stopFailure);
+        SessionManager manager = new SessionManager(factory(renderer));
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        AudioSession session = manager.open(boundary.channel());
+        manager.route(boundary.channel().id(), handshake());
+
+        renderer.reportFailure(rendererFailure);
+        assertDoesNotThrow(boundary::runPendingTasks);
+
+        try {
+            assertEquals(SessionState.FAILED, session.state());
+            assertEquals(1, session.metrics().pipelineErrorCount());
+            assertFalse(session.pipeline().metrics().running());
+            assertEquals(0, manager.size());
+            assertEquals(1, boundary.closeCount());
+
+            CompletableFuture<Void> close = manager.closeAll();
+            assertFalse(close.isDone());
+            renderer.failTermination(terminationFailure);
+            assertFalse(close.isDone());
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+
+            CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+            assertSame(rendererFailure, aggregate.getCause());
+            assertEquals(
+                    List.of(stopFailure, closeFailure, terminationFailure),
+                    List.of(rendererFailure.getSuppressed())
+            );
+            assertEquals(1, boundary.closeCount());
+        } finally {
+            renderer.completeTermination();
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            CompletableFuture<Void> cleanup = manager.closeAll();
+            boundary.runPendingTasks();
+            cleanup.handle((ignored, failure) -> null).join();
+            boundary.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void repeatedRendererCauseIsPromotedAboveEarlierShutdownFailures() {
+        IllegalStateException sharedFailure = new IllegalStateException(
+                "channel and renderer failed"
+        );
+        UnsupportedOperationException stopFailure = new UnsupportedOperationException(
+                "renderer stop failed"
+        );
+        IllegalArgumentException terminationFailure = new IllegalArgumentException(
+                "renderer termination failed"
+        );
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer()
+                .failStopWith(stopFailure);
+        SessionManager manager = new SessionManager(factory(renderer));
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        manager.open(boundary.channel());
+
+        CompletableFuture<Void> close = manager.closeAll();
+        boundary.runPendingTasks();
+        boundary.failClose(sharedFailure);
+        boundary.runPendingTasks();
+        renderer.reportFailure(sharedFailure);
+        renderer.failTermination(terminationFailure);
+        assertFalse(close.isDone());
+        boundary.runPendingTasks();
+
+        CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+        assertSame(sharedFailure, aggregate.getCause());
+        assertEquals(
+                List.of(stopFailure, terminationFailure),
+                List.of(sharedFailure.getSuppressed())
+        );
+        assertEquals(1, boundary.closeCount());
+        boundary.finishAndReleaseAll();
+    }
+
+    @Test
+    void shutdownAggregationDoesNotSuppressFailureThatPointsBackToPrimary() {
+        IllegalStateException rendererFailure = new IllegalStateException("render loop failed");
+        IllegalStateException stopFailure = new IllegalStateException(
+                "renderer stop failed",
+                rendererFailure
+        );
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer()
+                .failStopWith(stopFailure);
+        SessionManager manager = new SessionManager(factory(renderer));
+        EmbeddedChannel channel = new EmbeddedChannel();
+        manager.open(channel);
+        manager.route(channel.id(), handshake());
+
+        renderer.reportFailure(rendererFailure);
+        channel.runPendingTasks();
+        CompletableFuture<Void> close = manager.closeAll();
+        assertFalse(close.isDone());
+        renderer.completeTermination();
+        CompletionException aggregate = assertThrows(
+                CompletionException.class,
+                close::join
+        );
+
+        assertSame(rendererFailure, aggregate.getCause());
+        assertEquals(0, rendererFailure.getSuppressed().length);
+        channel.finishAndReleaseAll();
     }
 
     @Test
@@ -579,31 +720,61 @@ class SessionManagerTest {
     }
 
     @Test
-    void synchronousFactoryFailureIsHandledAfterExactSessionIsPublished() {
+    void synchronousFactoryFailurePreventsOpenBeforeAcceptedEventLoopTask() {
         ControllableAudioRenderer renderer = new ControllableAudioRenderer();
         IllegalStateException rendererFailure =
                 new IllegalStateException("factory-time renderer failure");
+        IllegalArgumentException closeFailure = new IllegalArgumentException("close failed");
+        UnsupportedOperationException terminationFailure =
+                new UnsupportedOperationException("renderer termination failed");
+        AtomicReference<AudioPipeline> pipelineReference = new AtomicReference<>();
+        AtomicReference<Throwable> listenerEscape = new AtomicReference<>();
         SessionManager manager = new SessionManager((sessionId, pipeline, failureListener) -> {
+            pipelineReference.set(pipeline);
             renderer.observe(pipeline);
             renderer.attachFailureListener(failureListener);
-            failureListener.accept(rendererFailure);
+            try {
+                failureListener.accept(rendererFailure);
+            } catch(Throwable escaped) {
+                listenerEscape.set(escaped);
+            }
             return renderer;
         });
-        EmbeddedChannel channel = new EmbeddedChannel();
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
 
-        AudioSession session = manager.open(channel);
-        assertEquals(SessionState.CONNECTED, session.state());
-        assertTrue(channel.isOpen());
+        try {
+            SessionException openFailure = assertThrows(
+                    SessionException.class,
+                    () -> manager.open(boundary.channel())
+            );
+            assertSame(rendererFailure, openFailure.getCause());
+            assertNull(listenerEscape.get());
+            assertEquals(0, manager.size());
+            assertEquals(1, renderer.stopCount());
+            assertFalse(pipelineReference.get().metrics().running());
+            assertEquals(1, boundary.closeCount());
 
-        channel.runPendingTasks();
-
-        assertEquals(SessionState.FAILED, session.state());
-        assertEquals(1, session.metrics().pipelineErrorCount());
-        assertFalse(channel.isOpen());
-        manager.channelInactive(channel.id());
-        renderer.completeTermination();
-        manager.closeAll().join();
-        channel.finishAndReleaseAll();
+            CompletableFuture<Void> close = manager.closeAll();
+            assertFalse(close.isDone());
+            renderer.failTermination(terminationFailure);
+            assertFalse(close.isDone());
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+            assertSame(rendererFailure, aggregate.getCause());
+            assertEquals(
+                    List.of(closeFailure, terminationFailure),
+                    List.of(rendererFailure.getSuppressed())
+            );
+        } finally {
+            renderer.completeTermination();
+            boundary.failClose(closeFailure);
+            boundary.runPendingTasks();
+            CompletableFuture<Void> cleanup = manager.closeAll();
+            boundary.runPendingTasks();
+            cleanup.handle((ignored, failure) -> null).join();
+            boundary.finishAndReleaseAll();
+        }
     }
 
     @Test
@@ -643,6 +814,9 @@ class SessionManagerTest {
     void lateFailureFromRemovedSessionCannotFailReplacementOnSameChannelId() {
         ControllableAudioRenderer removedRenderer = new ControllableAudioRenderer();
         ControllableAudioRenderer replacementRenderer = new ControllableAudioRenderer();
+        IllegalStateException lateFailure = new IllegalStateException(
+                "late renderer failure"
+        );
         SessionManager manager = new SessionManager(factory(removedRenderer, replacementRenderer));
         EmbeddedChannel channel = new EmbeddedChannel();
         AudioSession removed = manager.open(channel);
@@ -651,7 +825,7 @@ class SessionManagerTest {
 
         AudioSession replacement = manager.open(channel);
         manager.route(channel.id(), handshake());
-        removedRenderer.reportFailure(new IllegalStateException("late renderer failure"));
+        removedRenderer.reportFailure(lateFailure);
         channel.runPendingTasks();
 
         assertEquals(SessionState.CLOSED, removed.state());
@@ -662,7 +836,8 @@ class SessionManagerTest {
         channel.runPendingTasks();
         removedRenderer.completeTermination();
         replacementRenderer.completeTermination();
-        close.join();
+        CompletionException aggregate = assertThrows(CompletionException.class, close::join);
+        assertSame(lateFailure, aggregate.getCause());
         channel.finishAndReleaseAll();
     }
 
