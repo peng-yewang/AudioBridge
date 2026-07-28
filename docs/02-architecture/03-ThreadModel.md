@@ -1,547 +1,88 @@
-# AudioBridge Thread Model Design
+# AudioBridge Thread Model
 
-> Version: v1.0  
-> Status: Draft  
-> Last Updated: 2026-07-22
+> Desktop Audio Core status: implemented
+> Last updated: 2026-07-28
 
+## 1. Desktop execution model
 
-# 1. Overview
-
-AudioBridge is a real-time audio transmission system.
-
-Unlike ordinary network applications, audio systems have strict timing requirements.
-
-The architecture must separate:
-
-- Network processing
-- Audio buffering
-- Audio rendering
-- UI operations
-
-No blocking operation is allowed inside the audio rendering thread.
-
-
----
-
-# 2. Design Goals
-
-The thread model must provide:
-
-- Low latency
-- Stable playback
-- Network jitter tolerance
-- Independent UI
-- Predictable resource usage
-
-
----
-
-# 3. Desktop Thread Architecture
-
+The current Desktop application is headless. It has Netty threads and a
+bounded PCM handoff; JavaFX and the audio-render thread are future components.
 
 ```mermaid
 flowchart LR
-
-
-UI["JavaFX UI Thread"]
-
-Network["Netty EventLoop"]
-
-Decoder["Packet Decoder Thread"]
-
-Buffer["Audio Ring Buffer"]
-
-Audio["Audio Render Thread"]
-
-WASAPI["WASAPI Callback"]
-
-
-
-UI --> Network
-
-Network --> Decoder
-
-Decoder --> Buffer
-
-Buffer --> Audio
-
-Audio --> WASAPI
-
+    TCP["TCP socket"] --> EL["Netty EventLoop"]
+    EL --> DEC["PacketDecoder"]
+    DEC --> HANDLER["AudioChannelHandler"]
+    HANDLER --> SESSION["AudioSession / AudioPipeline"]
+    SESSION --> RING["Bounded PCM RingBuffer"]
+    RING -. future .-> RENDER["Audio render thread"]
+    RENDER -. future .-> WASAPI["WASAPI"]
 ```
 
+`PacketDecoder` is a Netty `ByteToMessageDecoder` and runs on the channel's
+Netty EventLoop. There is no separate Decoder thread in the current
+implementation.
 
----
+## 2. Netty EventLoop responsibilities
 
-# 4. Desktop Thread Responsibilities
+The EventLoop performs:
 
+- TCP channel event handling.
+- Packet framing and validation.
+- Session lookup and event dispatch.
+- Handshake, heartbeat, control-policy, and audio-packet validation.
+- A non-waiting attempt to copy PCM into the bounded ring buffer.
 
-## 4.1 JavaFX UI Thread
+It must not perform blocking I/O, wait for PCM capacity, wait for a ring-buffer
+lock, call a renderer, or access WASAPI. The producer uses `tryLock`; lock
+contention drops the complete incoming PCM write and records the lost bytes.
 
+## 3. PCM handoff
 
-Responsibility:
+Cross-thread communication is chosen for the data being transferred. It is not
+a project rule that every boundary uses a `BlockingQueue`.
 
-- User interaction
-- Device display
-- Settings modification
-- Status monitoring
+The high-frequency PCM boundary uses one fixed-capacity SPSC byte ring:
 
-
-Forbidden:
-
-- Network operation
-- Audio processing
-- File IO
-
-
----
-
-## 4.2 Netty EventLoop
-
-
-Responsibility:
-
-- TCP connection
-- Packet receiving
-- Heartbeat
-
-
-Characteristics:
-
-- Event driven
-- Non blocking
-
-
-Forbidden:
-
-- Audio decoding
-- UI update directly
-
-
----
-
-## 4.3 Packet Decoder Thread
-
-
-Responsibility:
-
-- Validate packet
-- Decode header
-- Extract PCM payload
-
-
-Input:
-
-Network packet
-
-
-Output:
-
-Audio Frame
-
-
----
-
-## 4.4 Audio Ring Buffer
-
-
-Responsibility:
-
-Absorb network jitter.
-
-
-Example:
-
-
-```
-Network
-
-packet
-
-packet
-
-delay
-
-packet
-
-
-        ↓
-
-
-Ring Buffer
-
-
-        ↓
-
-
-constant audio stream
-
-```
-
-
----
-
-## 4.5 Audio Render Thread
-
-
-Responsibility:
-
-Provide continuous PCM data to audio backend.
-
-
-Requirements:
-
-- High priority
-- No blocking
-- No memory allocation
-
-
-Forbidden:
-
-- Network access
-- Logging
-- UI update
-
-
----
-
-# 5. Android Thread Architecture
-
-
-```mermaid
-flowchart LR
-
-
-UI["Compose UI"]
-
-Service["Foreground Service"]
-
-Capture["Audio Capture Thread"]
-
-Encoder["Packet Encoder"]
-
-Network["Network Thread"]
-
-
-UI --> Service
-
-Service --> Capture
-
-Capture --> Encoder
-
-Encoder --> Network
-
-```
-
-
----
-
-# 6. Android Thread Responsibilities
-
-
-## UI Thread
-
-
-Responsible:
-
-- Device selection
-- Connection control
-
-
----
-
-## Foreground Service
-
-
-Responsible:
-
-- Keep audio capture alive
-- Manage lifecycle
-
-
----
-
-## Audio Capture Thread
-
-
-Responsible:
-
-- AudioRecord
-- PCM reading
-
-
-Requirements:
-
-- Stable sampling interval
-- Low latency
-
-
----
-
-## Network Thread
-
-
-Responsible:
-
-- Packet transmission
-- Heartbeat
-
-
----
-
-# 7. Thread Communication Model
-
-
-All thread communication uses asynchronous queues.
-
-
-Example:
-
-
-```
-Network Thread
-
+```text
+Netty EventLoop producer
         |
-
+        | tryLock + aligned byte copy
         v
-
-
-BlockingQueue<AudioPacket>
-
-
+PcmRingBuffer
         |
-
+        | tryLock + aligned byte copy
         v
-
-
-Audio Thread
-
+Future audio-render consumer
 ```
 
-
-No direct method call across threads.
-
-
----
-
-# 8. Thread Safety Rules
-
-
-## Rule 1
-
-Audio thread must never wait.
-
-
-Bad:
-
-```java
-queue.take();
-```
-
-
-Good:
-
-```java
-queue.poll();
-```
-
-
----
-
-## Rule 2
-
-No object allocation inside audio callback.
-
-
-Bad:
-
-```java
-new byte[];
-```
-
-
-Good:
-
-Use preallocated buffers.
-
-
----
-
-## Rule 3
-
-UI updates must use event dispatch.
-
-
-Example:
-
-
-```
-Audio Thread
-
-      |
-
-      v
-
-Event Bus
-
-      |
-
-      v
-
-JavaFX Thread
-
-```
-
-
----
-
-# 9. Buffer Strategy
-
-
-AudioBridge uses multiple buffering layers.
-
-
-```
-TCP Buffer
-
-↓
-
-Packet Queue
-
-↓
-
-Jitter Buffer
-
-↓
-
-Audio Ring Buffer
-
-↓
-
-WASAPI Buffer
-
-```
-
-
-Each layer solves different problems.
-
-
----
-
-# 10. Latency Target
-
-
-Target:
-
-
-| Component | Target |
-|-|-|
-| Network | 5-20ms |
-| Jitter Buffer | 20ms |
-| Audio Buffer | 10ms |
-| Total | <50ms |
-
-
----
-
-# 11. Error Handling
-
-
-Network interruption:
-
-
-```
-Network Lost
-
-↓
-
-Heartbeat Timeout
-
-↓
-
-Connection State Changed
-
-↓
-
-Reconnect
-
-↓
-
-Resume Playback
-
-```
-
-
-Audio starvation:
-
-
-```
-Ring Buffer Empty
-
-↓
-
-Insert Silence Frame
-
-↓
-
-Continue Playback
-
-```
-
-
----
-
-# 12. Thread Naming Convention
-
-
-Desktop:
-
-
-```
-AB-Netty-Worker
-
-AB-Decoder
-
-AB-Audio-Render
-
-AB-Heartbeat
-
-```
-
-
-Android:
-
-
-```
-AB-Capture
-
-AB-Network
-
-AB-Heartbeat
-
-```
-
-
----
-
-# 13. Future Optimization
-
-
-Future versions may introduce:
-
-
-- Virtual Threads
-- Lock-free Queue
-- Native audio callback
-- Real-time scheduler
-
-
-However, Version 1.0 prioritizes stability.
-
-
----
-
-# End
-
-This document defines the thread architecture of AudioBridge.
-
-All implementations must follow this model.
+The consumer never waits for data or lock ownership. An unavailable lock or an
+empty/short buffer returns fewer bytes, and the future renderer supplies
+silence for the remainder of its own output buffer.
+
+## 4. Lifecycle operations
+
+Normal `read` and `write` paths allocate no temporary byte arrays. `clear` and
+pipeline `reset` are lifecycle operations, not render-callback operations;
+they run after the pipeline is stopped. Session and pipeline shutdown are
+idempotent.
+
+`AudioPipeline.accept` uses a non-waiting shared lifecycle lock. `start`,
+`stop`, and `reset` take the exclusive side only at lifecycle boundaries, so a
+completed `stop/reset` cannot be followed by a write that entered earlier.
+Current Session ownership keeps these calls serialized on the same EventLoop.
+
+`SessionManager.closeAll` schedules each close transition on that Channel's
+EventLoop and returns a `CompletableFuture` without waiting. `AudioServer.stop`
+is the application-shutdown boundary: it waits for the aggregate result before
+shutting down the worker group. It must not be invoked from a Netty EventLoop.
+
+## 5. Future threads
+
+JavaFX, an audio-render thread, heartbeat scheduling, Android capture, and
+WASAPI callback execution are not implemented. When added:
+
+- UI work stays on the JavaFX Application Thread.
+- Renderer callbacks perform only bounded buffer reads and PCM copies.
+- Renderer callbacks do not allocate, log, access the network, or wait.
+- Native/platform code remains isolated from the network layer.

@@ -1,82 +1,149 @@
 # AudioBridge 当前状态
 
-> 审计日期：2026-07-27
-> 审计分支：`develop`
-> 当前阶段：协议与 Desktop Netty 接收骨架
+> 更新日期：2026-07-28
+> 当前分支：`feature/desktop-audio-core`
+> 基线：已推送的 `develop` 提交 `1c882b5`
+> 当前阶段：Desktop Audio Core
 
 ## 已完成内容
 
 - Gradle 多模块骨架：`common`、`protocol`、`desktop-app`。
 - Java 21 toolchain 与 Gradle 8.14 wrapper。
-- 协议固定 24 字节 Header，以及 `HANDSHAKE`、`AUDIO`、`HEARTBEAT`、`CONTROL` 四种消息模型。
-- 基于 Netty 的 Packet Encoder/流式 Decoder，可处理 TCP 半包和粘包。
-- Headless Desktop TCP Server，可在默认端口 `28766` 或命令行指定端口监听。
-- Desktop 会话登记、异常连接关闭、Server 与 EventLoop 的可控关闭。
-- 协议 14 个测试和 Desktop 6 个测试。
+- 24 字节协议 Header，以及 `HANDSHAKE`、`AUDIO`、`HEARTBEAT`、`CONTROL` 四种消息模型和对称 codec。
+- TCP 半包/粘包、Magic、版本、类型、负数/超长长度和消息内层长度校验。
+- Headless Desktop Netty Server，可监听默认端口 `28766` 或命令行指定端口。
+- `ChannelId -> AudioSession` 会话管理及显式事件驱动状态机。
+- 握手 gate：只接受 PCM 48000 Hz、双声道、signed 16-bit little-endian。
+- 固定容量、sample-frame 对齐、SPSC PCM RingBuffer。
+- 不等待锁的生产/消费路径、overflow 丢弃最旧帧、contention 丢弃整次输入和完整指标。
+- 不依赖 Netty/JavaFX/JNA/WASAPI 的 `AudioPipeline`。
+- HANDSHAKE/AUDIO/HEARTBEAT/CONTROL 路由、异常关闭及幂等 Session/Pipeline 清理。
+- Server-wide Session 关闭通过各 Channel EventLoop 串行执行；应用关闭线程只在异步聚合结果上等待。
+- AudioPipeline 使用短生命周期读写锁协调 `accept` 与 `stop/reset`，保证生命周期方法返回后不存在迟到写入。
 
-## 已修复问题
+## Desktop Session 状态
 
-- 明确 `PacketHeader.payloadLength` 是 Header 之后的完整消息体长度，不包含 24 字节 Header。
-- 明确 Audio payload 为 11 字节元数据加 PCM；默认 3,840 字节 PCM 对应 3,851 字节 payload、3,875 字节完整 frame。
-- Encoder 根据实际消息计算编码长度并校验 Header 声明，防止声明长度与实际写入不一致。
-- Decoder 在完整 frame 到达前不移动读指针，并在一次 TCP read 中持续解出全部完整 frame。
-- 增加 Magic、协议版本、未知/保留类型、负数/超长 payload、固定消息精确长度、Control command 和 Audio 内层 `pcmLength` 校验。
-- 将 64 KiB 统一定义为完整 frame 上限，因此 payload 上限为 65,512 字节。
-- `DISCOVERY`、`DISCONNECT` 从“枚举存在但被静默跳过”改为明确的保留未实现类型；收到时报告协议错误。
-- Desktop 补齐 JUnit 依赖和真实回环 socket 测试。
-- Desktop bind 失败时回收 boss/worker EventLoop；正常 stop 会同步关闭监听 channel、活动会话和 EventLoop，且可重复调用。
-- Pipeline 异常会关闭客户端，`channelInactive` 会清理会话。
-- Desktop 应用增加 Gradle `application` 入口及单一端口参数校验。
-- 协议文档已按实际 wire format 统一。
+当前状态集合：
+
+```text
+CONNECTED
+NEGOTIATING
+READY
+STREAMING
+CLOSING
+CLOSED
+FAILED
+```
+
+主要转换：
+
+```text
+channelActive
+    -> CONNECTED
+    -> HANDSHAKE_RECEIVED / NEGOTIATING
+    -> HANDSHAKE_ACCEPTED / READY
+    -> first valid AUDIO_RECEIVED / STREAMING
+```
+
+- 重复握手、握手前 AUDIO、格式不兼容和非法状态 CONTROL 进入 `FAILED` 并关闭 Channel。
+- 格式合法但当前未支持的 CONTROL 在 `READY/STREAMING` 中记录 warning 和指标后忽略。
+- 正常 `channelInactive` 结束于 `CLOSED`。
+- 协议或 Pipeline 错误结束于 `FAILED`；失败原因保持可观察。
+- `CLOSED` 和 `FAILED` 均停止 Pipeline，SessionManager 移除映射后释放会话对象图。
+
+## 临时握手方案与协议状态
+
+Desktop Audio Core 阶段没有新增 Wire ACK：
+
+- `HANDSHAKE` 仍仅表示 Android -> Desktop 请求。
+- Desktop 验证成功后只在本地进入 `READY`。
+- 验证失败时记录原因并关闭 Channel。
+- TCP 顺序保证先处理握手，再处理随后发送的 AUDIO。
+
+这是本阶段的临时方案。AudioBridge Protocol v1 尚未冻结。Android 端实现前必须设计独立的 `HandshakeResponse` 或通用响应消息，并同步协议文档、Encoder、Decoder、兼容说明和往返测试。未来不得复用或重载现有六字节 Handshake 请求载荷表达响应。
+
+本阶段没有修改 Wire 字段、包类型或 payload 长度。
+
+## PCM RingBuffer 行为
+
+- 默认每个 Session 容量为 19200 字节，即固定格式下 100 ms PCM。
+- 底层是构造时分配的固定 `byte[]`，不会无限增长。
+- `read/write` 使用非公平 `ReentrantLock.tryLock`，不会等待数据或锁。
+- 读锁竞争返回 0，由未来 Renderer 补静音。
+- 写锁竞争丢弃整个传入 PCM 写入并计入 `contentionDroppedBytes`。
+- overflow 丢弃最旧的完整四字节 sample frame。
+- 单次输入超过容量时只保留最新的容量大小对齐后缀。
+- 正常读写不创建临时 `byte[]`；metrics 创建不可变快照。
+
+指标包括容量、当前缓冲字节、总写入/读取字节、overflow 次数、overflow 丢弃字节、contention 丢弃字节、underflow 次数和高水位。
 
 ## 当前可运行状态
 
-- `clean build` 可编译全部三个模块并执行全部测试。
-- `protocol` 的四种已实现消息可以完成 `Packet -> Encoder -> bytes -> Decoder -> Packet` 往返。
-- `desktop-app` 是无 UI 的 Netty receiver：
+Desktop 仍是无 UI 的 Netty receiver：
 
 ```powershell
 .\gradlew.bat :desktop-app:run
 .\gradlew.bat :desktop-app:run --args="30123"
 ```
 
-- 当前入口启动后保持监听；`Ctrl+C` 触发 shutdown hook 并释放网络资源。
-- JavaFX、JNA 与 WASAPI 仍是设计目标而不是当前运行时依赖。
+启动后可以接受 TCP 连接、创建 Session、校验握手、接收并缓冲合法 PCM、更新心跳活动时间，并按状态处理 CONTROL。当前没有 Renderer，因此不会将缓冲 PCM 播放到音频设备。
 
-## 尚未实现内容
+JavaFX、JNA 与 WASAPI 仍是设计目标而不是当前运行时依赖。
 
-- Android 模块、Compose UI、Foreground Service、AudioPlaybackCapture、Coroutines sender。
-- UDP 设备发现及 `DISCOVERY` 消息最终 datagram schema。
-- `DISCONNECT` reason schema 与优雅会话关闭消息。
-- Handshake request/response、能力协商、版本兼容策略和会话准入状态机。
-- Heartbeat 调度、ACK、超时检测和自动重连。
-- PCM packet queue、jitter buffer、ring buffer、背压和丢帧策略。
-- JavaFX Desktop UI、配置文件持久化和结构化日志。
-- JNA/WASAPI 音频设备枚举与播放。
+## 本阶段测试结果
 
-## 下一阶段建议
+| Module | Test suites | Tests | Failures | Errors | Skipped |
+|---|---:|---:|---:|---:|---:|
+| `protocol` | 2 | 14 | 0 | 0 | 0 |
+| `desktop-app` | 9 | 48 | 0 | 0 | 0 |
+| **Total** | **11** | **62** | **0** | **0** | **0** |
 
-1. 先冻结 Discovery UDP datagram 与 Handshake request/response 的可互操作 schema，并增加跨语言 golden-vector 测试。
-2. 在 Desktop 增加显式 Session 状态机、Handshake gate、Heartbeat timeout；在进入 streaming 前拒绝 Audio。
-3. 实现有容量上限的 PCM queue/ring buffer，先用假的 renderer 做长时间与背压测试。
-4. 再实现 WASAPI backend，保持 Netty EventLoop 不执行播放、阻塞 IO 或高开销日志。
-5. Desktop 接收链路稳定后再实现 Android capture/sender，复用同一组 wire-format 测试向量。
+Desktop 测试覆盖：
+
+- RingBuffer 空读、基础读写、环绕、满容量、overflow、oversized input、underflow、对齐、非法参数、重复环绕和 reset。
+- 锁竞争丢弃指标。
+- 至少 100000 个连续 patterned sample frame 的 SPSC 并发完整性；允许明确记录的丢帧，不允许半帧、撕裂或乱序。
+- AudioPipeline 正常接收、格式错误、未对齐、未启动/停止、reset、overflow、underflow，以及 accept/reset 的受控竞态。
+- Session 正常握手、握手前 AUDIO、重复握手、非法状态、心跳、CONTROL 策略、正常关闭、协议错误和 Pipeline 错误。
+- Netty Handler 路由、Channel 关闭清理、异步多 Session 关闭顺序、异常关闭和真实回环 Server 生命周期。
 
 ## 实际验证命令
 
+本阶段执行并成功：
+
 ```powershell
-.\gradlew.bat projects
-.\gradlew.bat clean build
-.\gradlew.bat :protocol:test
-.\gradlew.bat :desktop-app:test
+.\gradlew.bat clean build --rerun-tasks
+.\gradlew.bat :protocol:test --rerun-tasks
+.\gradlew.bat :desktop-app:test --rerun-tasks
 ```
 
-审计环境的默认 JVM 是 Java 17，且沙箱不允许 Gradle 读取用户级缓存。因此本次执行时显式设置本机 Corretto 21 `JAVA_HOME`，并使用仓库内被 `.gitignore` 排除的离线 Gradle cache；命令对应的 Gradle task 与上面完全相同。这是审计运行环境约束，不是仓库代码要求。
+当前 Codex 沙箱的默认 Java 是 17，且默认 Gradle 用户目录不可写。实际验证通过 Gradle `-g <existing-gradle-user-home>` 复用本机缓存；项目仍由 Java 21 toolchain 编译。此参数是验证环境约束，不是仓库运行要求，也未写入项目配置。
+
+## 尚未实现内容
+
+- HandshakeResponse/通用响应、协议冻结与 Android 互操作兼容策略。
+- Android 模块、Compose UI、Foreground Service、AudioPlaybackCapture 和 sender。
+- UDP Discovery 及 `DISCOVERY` datagram schema。
+- `DISCONNECT` reason schema 与优雅的 Wire 关闭消息。
+- 心跳调度、ACK、超时检测和自动重连。
+- Jitter buffer、启动预缓冲和动态延迟策略。
+- JavaFX Desktop UI、配置持久化和完整结构化日志。
+- JNA/WASAPI 设备枚举、Renderer 和实际播放。
 
 ## 当前风险
 
-- Audio decode 当前每帧创建 `byte[]` 并复制 PCM；正确性已覆盖，但高频率下的 GC/延迟需要在真实流量基准后优化。
-- 尚无身份认证、TLS、CRC 或应用层重同步；当前策略是协议错误立即关闭连接，适用于受信 LAN 的早期版本。
-- 尚无流控与有界音频缓冲；真正接入 PCM 播放前必须避免无限队列和 EventLoop 阻塞。
-- 当前输出使用 `System.out/err`；高频 Audio 路径在后续接入结构化日志时不得逐包记录。
-- 仅验证了本机回环 TCP 生命周期，尚未进行 Android/Windows 跨设备、Wi-Fi 抖动、8 小时稳定性与 50 ms 延迟验收。
+- 100 ms 默认 RingBuffer 是有界安全值，不代表已经满足端到端 50 ms 目标；真实 Renderer 接入后必须按设备周期和网络抖动测量调优。
+- `tryLock` contention 会按设计丢弃完整输入。并发正确性已测试，但真实吞吐、竞争率和听感尚无基准数据。
+- 当前没有握手响应，发送端无法区分 READY 与稍后发生的网络关闭。
+- Audio decode 仍为每个包创建并复制 `byte[]`；在真实高频流量下需要测量 GC 和延迟后再决定是否优化。
+- Session 状态变更通过对应 Channel 的 Netty EventLoop 串行执行；未来增加外部控制线程时必须继续投递事件，不能直接调用状态变更路径。
+- 当前日志基于 JDK `System.Logger`，没有日志速率限制或结构化后端。
+- 尚未进行 Android/Windows 跨设备、Wi-Fi 抖动、8 小时稳定性、真实音频播放或端到端延迟验收。
+
+## 下一阶段建议
+
+1. 在 Android 实现前冻结请求/响应语义，设计独立 HandshakeResponse 或通用响应，并增加跨语言 golden vectors。
+2. 定义 Renderer 接口和可测试的假 Renderer，确定启动预缓冲、underflow 补静音和停止策略。
+3. 基于假 Renderer 做长时间生产/消费、contention rate、GC 和目标延迟基准。
+4. 测量证明 Java RingBuffer 足够稳定后，再隔离实现 JNA/WASAPI backend。
+5. Desktop 播放链路稳定后再实现 Android capture/sender 和自动重连。

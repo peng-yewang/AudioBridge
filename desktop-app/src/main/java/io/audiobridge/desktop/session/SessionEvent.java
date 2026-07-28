@@ -1,0 +1,13 @@
+package io.audiobridge.desktop.session;
+
+public enum SessionEvent {
+    HANDSHAKE_RECEIVED,
+    HANDSHAKE_ACCEPTED,
+    AUDIO_RECEIVED,
+    HEARTBEAT_RECEIVED,
+    CONTROL_IGNORED,
+    CLOSE_REQUESTED,
+    CHANNEL_INACTIVE,
+    PROTOCOL_ERROR,
+    PIPELINE_ERROR
+}

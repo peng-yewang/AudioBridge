@@ -1,791 +1,108 @@
 # AudioBridge Desktop Class Design
 
-> Version: v1.0
-> Platform: Windows
 > Runtime: Java 21
+> Desktop Audio Core status: implemented
+> Last updated: 2026-07-28
 
-> This is a target class design, not an inventory of existing classes. Current implemented classes and gaps are tracked in `docs/00-project/01-CurrentStatus.md`.
+## 1. Current package structure
 
-
-# 1. Overview
-
-
-This document defines the core Java classes of AudioBridge Desktop application.
-
-
-The design follows:
-
-
-- Single Responsibility Principle
-- Dependency Injection
-- Event Driven Architecture
-
-
----
-
-# 2. Package Structure
-
-
-```
+```text
 io.audiobridge.desktop
-
-
 ├── application
-
-├── session
-
+│   ├── AudioBridgeApplication
+│   └── ApplicationContext
 ├── network
-
-├── audio
-
-├── nativeapi
-
-├── ui
-
-├── config
-
-└── common
-
-
+│   ├── AudioServer
+│   └── NettyInitializer
+├── handler
+│   └── AudioChannelHandler
+├── session
+│   ├── SessionManager
+│   ├── AudioSession
+│   ├── SessionState
+│   ├── SessionEvent
+│   ├── SessionMetrics
+│   └── SessionException
+└── audio
+    ├── PcmAudioFormat
+    ├── buffer
+    │   ├── PcmRingBuffer
+    │   └── PcmRingBufferMetrics
+    └── pipeline
+        ├── AudioPipeline
+        └── AudioPipelineMetrics
 ```
 
+UI, native audio, device selection, renderer, configuration, and jitter-buffer
+classes in older diagrams remain targets rather than current classes.
 
----
+## 2. Network classes
 
-# 3. Application Classes
+`AudioServer` owns the Netty boss/worker groups and listening channel. Its
+startup rolls resources back on bind failure; shutdown closes the listener,
+sessions, client channels, and EventLoops idempotently.
 
+`NettyInitializer` installs `PacketDecoder`, `PacketEncoder`, and one
+`AudioChannelHandler` per channel.
 
-## 3.1 AudioBridgeApplication
+`AudioChannelHandler` is only a router:
 
-
-Location:
-
-
-```
-application
-
-```
-
-
-Responsibility:
-
-
-JavaFX application entry point.
-
-
-Definition:
-
-
-```java
-public class AudioBridgeApplication
-        extends Application {
-
-
-    @Override
-    public void start(Stage stage);
-
-
-}
-
+```text
+HANDSHAKE -> AudioSession
+AUDIO     -> AudioSession -> AudioPipeline
+HEARTBEAT -> AudioSession activity
+CONTROL   -> AudioSession control policy
 ```
 
+It creates the session on activation, removes it on inactivity, and marks then
+closes failed channels. It never calls an audio device.
 
-Responsibilities:
+## 3. Session classes
 
+`SessionManager` owns `ChannelId -> ManagedSession(Channel, AudioSession)`.
+The default per-session buffer capacity is 19200 bytes. Packet routing is by
+decoded packet class; an unknown class is a protocol failure.
+Server-wide close is enqueued on each owning Channel EventLoop and exposes an
+aggregate `CompletableFuture`; only `AudioServer.stop` waits for it from the
+application shutdown thread.
 
-- Start UI
-- Initialize context
-- Shutdown handling
+`AudioSession` owns the event-driven state machine, negotiated fixed format,
+pipeline lifecycle, activity time, error reason, and immutable metrics. State
+is observable but cannot be assigned externally.
 
+Normal close finishes in `CLOSED`; protocol/pipeline failure remains `FAILED`.
+Both stop the pipeline, and manager removal releases the session graph.
 
----
+## 4. Audio classes
 
-# 3.2 ApplicationContext
+`PcmAudioFormat` is the immutable format model. The only accepted value is PCM
+48000 Hz, two-channel, signed 16-bit little-endian.
 
+`AudioPipeline` validates decoded `AudioPacket` metadata and alignment, owns the
+bounded ring buffer, and exposes non-waiting reads plus immutable metrics. It
+does not depend on Netty or platform APIs. A non-waiting shared lifecycle lock
+guards `accept`; exclusive lifecycle operations prevent writes after a
+completed `stop/reset`.
 
-Responsibility:
+`PcmRingBuffer` is a fixed `byte[]` with a non-fair lock. Normal producer and
+consumer methods use `tryLock`, support wraparound without temporary arrays,
+drop oldest aligned data on overflow, and account separately for overflow and
+lock-contention loss.
 
+## 5. Dependency and thread rules
 
-Application dependency container.
-
-
-Example:
-
-
-```java
-public class ApplicationContext {
-
-
-    private SessionManager sessionManager;
-
-
-    private AudioPipeline audioPipeline;
-
-
-    private AudioServer audioServer;
-
-
-}
-
+```text
+Netty handler -> SessionManager -> AudioSession -> AudioPipeline -> PcmRingBuffer
 ```
 
-
----
-
-# 4. Network Classes
-
-
-## 4.1 AudioServer
-
-
-Package:
-
-
-```
-network
-
-```
-
-
-Responsibility:
-
-
-Start Netty TCP server.
-
-
-Interface:
-
-
-```java
-public class AudioServer {
-
-
-    void start();
-
-
-    void stop();
-
-
-}
-
-```
-
-
-Lifecycle:
-
-
-```
-START
-
-↓
-
-LISTENING
-
-↓
-
-STOPPED
-
-```
-
-
----
-
-# 4.2 NetworkHandler
-
-
-Responsibility:
-
-
-Handle incoming packets.
-
-
-```java
-public class NetworkHandler
-        extends SimpleChannelInboundHandler<Packet>{
-
-
-}
-
-```
-
-
-Process:
-
-
-```
-Packet
-
-↓
-
-SessionManager
-
-↓
-
-AudioPipeline
-
-```
-
-
----
-
-# 4.3 ChannelManager
-
-
-Responsibility:
-
-
-Manage Netty channels.
-
-
-Methods:
-
-
-```java
-Channel getChannel();
-
-
-void close();
-
-```
-
-
----
-
-# 5. Session Classes
-
-
-## 5.1 SessionManager
-
-
-Core class.
-
-
-Responsibilities:
-
-
-- Create sessions
-- Maintain state
-- Handle lifecycle
-
-
-Interface:
-
-
-```java
-public class SessionManager {
-
-
-    Session create();
-
-
-    void close();
-
-
-}
-
-```
-
-
----
-
-# 5.2 AudioSession
-
-
-Represents one Android connection.
-
-
-Fields:
-
-
-```java
-public class AudioSession {
-
-
-    String sessionId;
-
-
-    Channel channel;
-
-
-    SessionState state;
-
-
-    AudioPipeline pipeline;
-
-
-}
-
-```
-
-
----
-
-# 5.3 SessionState
-
-
-Enum:
-
-
-```java
-public enum SessionState {
-
-
-    CONNECTED,
-
-
-    READY,
-
-
-    STREAMING,
-
-
-    CLOSED
-
-
-}
-
-```
-
-
----
-
-# 6. Audio Classes
-
-
-# 6.1 AudioPipeline
-
-
-Core audio processing pipeline.
-
-
-Flow:
-
-
-```
-
-Packet
-
-↓
-
-PCM
-
-↓
-
-Buffer
-
-↓
-
-Renderer
-
-
-```
-
-
-Interface:
-
-
-```java
-public class AudioPipeline {
-
-
-    void start();
-
-
-    void process(AudioPacket packet);
-
-
-    void stop();
-
-
-}
-
-```
-
-
----
-
-# 6.2 RingBuffer
-
-
-Purpose:
-
-
-Store PCM data.
-
-
-Interface:
-
-
-```java
-public class RingBuffer {
-
-
-    void write(byte[] data);
-
-
-    int read(byte[] target);
-
-
-    int available();
-
-
-}
-
-```
-
-
-Requirements:
-
-
-- Thread safe
-- No blocking audio thread
-
-
----
-
-# 6.3 JitterBuffer
-
-
-Purpose:
-
-
-Smooth network jitter.
-
-
-Interface:
-
-
-```java
-public class JitterBuffer {
-
-
-    void offer(AudioPacket packet);
-
-
-    AudioPacket poll();
-
-
-}
-
-```
-
-
----
-
-# 7. Renderer Classes
-
-
-## 7.1 AudioRenderer
-
-
-Interface:
-
-
-```java
-public interface AudioRenderer {
-
-
-    void start();
-
-
-    void render(byte[] pcm);
-
-
-    void stop();
-
-
-}
-
-```
-
-
----
-
-# 7.2 WasapiRenderer
-
-
-Implementation:
-
-
-```
-audio.renderer
-
-```
-
-
-Responsibilities:
-
-
-- Open WASAPI device
-- Write PCM
-- Manage buffer
-
-
-Interface:
-
-
-```java
-public class WasapiRenderer
-        implements AudioRenderer{
-
-
-}
-
-```
-
-
----
-
-# 8. Native Classes
-
-
-## 8.1 WasapiClient
-
-
-JNA wrapper.
-
-
-Responsibilities:
-
-
-- Initialize COM
-- Connect audio endpoint
-
-
-Example:
-
-
-```java
-public class WasapiClient {
-
-
-    void initialize();
-
-
-    void release();
-
-
-}
-
-```
-
-
----
-
-# 8.2 WasapiDevice
-
-
-Represents audio output device.
-
-
-Fields:
-
-
-```java
-String id;
-
-String name;
-
-```
-
-
----
-
-# 9. Configuration Classes
-
-
-## ApplicationConfig
-
-
-```java
-public class ApplicationConfig {
-
-
-    NetworkConfig network;
-
-
-    AudioConfig audio;
-
-
-}
-
-```
-
-
----
-
-# AudioConfig
-
-
-```java
-public class AudioConfig {
-
-
-    int sampleRate;
-
-
-    int channels;
-
-
-    int bufferSize;
-
-
-}
-
-```
-
-
----
-
-# 10. Event System
-
-
-Modules communicate through events.
-
-
-Example:
-
-
-```
-
-Network
-
- |
-
- v
-
-
-AudioEventBus
-
-
- |
-
- v
-
-
-UI
-
-
-```
-
-
----
-
-# 11. Main Runtime Flow
-
-
-Startup:
-
-
-```
-
-AudioBridgeApplication
-
-        |
-
-ApplicationContext
-
-        |
-
-AudioServer
-
-        |
-
-SessionManager
-
-        |
-
-AudioPipeline
-
-        |
-
-WasapiRenderer
-
-
-```
-
-
----
-
-# 12. Dependency Rules
-
-
-Allowed:
-
-
-```
-
-UI
-
- ↓
-
-Application
-
- ↓
-
-Session
-
- ↓
-
-Audio
-
-
-```
-
-
-Forbidden:
-
-
-```
-Network
-
- ↓
-
-WASAPI
-
-```
-
-
-Network only sends data.
-
-
----
-
-# 13. Thread Rules
-
-
-|Class|Thread|
-|-|-|
-|JavaFX|UI|
-|AudioServer|Netty|
-|SessionManager|Event|
-|AudioPipeline|Audio|
-|WasapiRenderer|Audio|
-
-
----
-
-# 14. Future Extension
-
-
-Possible classes:
-
-
-```
-OpusDecoder
-
-UdpTransport
-
-MultiRoomSession
-
-DeviceSynchronizer
-
-```
-
-
----
-
-# End
-
-
-This document defines the Desktop core class architecture.
+- Protocol decoding and current packet routing execute on the Netty EventLoop.
+- The future renderer reads only through `AudioPipeline`/`PcmRingBuffer`.
+- Network code must not depend on JavaFX, JNA, WASAPI, or a renderer.
+- Lifecycle cleanup is idempotent.
+- Server shutdown may wait only outside a channel EventLoop.
+
+## 6. Deferred classes
+
+`AudioRenderer`, `WasapiRenderer`, `WasapiClient`, device/configuration/UI
+classes, jitter buffering, and Android components are deliberately absent in
+this phase.

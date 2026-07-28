@@ -1,0 +1,268 @@
+package io.audiobridge.desktop.session;
+
+import io.audiobridge.desktop.audio.PcmAudioFormat;
+import io.audiobridge.desktop.audio.pipeline.AudioPipeline;
+import io.audiobridge.protocol.message.AudioPacket;
+import io.audiobridge.protocol.message.ControlPacket;
+import io.audiobridge.protocol.message.HandshakePacket;
+import io.audiobridge.protocol.message.HeartbeatPacket;
+import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class AudioSessionTest {
+
+    @Test
+    void validHandshakeAndFirstAudioReachStreaming() {
+        MutableTicker ticker = new MutableTicker(100);
+        AudioSession session = session(ticker);
+        assertEquals(SessionState.CONNECTED, session.state());
+
+        ticker.set(200);
+        session.onHandshake(handshake(48000, 2, 16));
+        assertEquals(SessionState.READY, session.state());
+        assertTrue(session.pipeline().metrics().running());
+
+        ticker.set(300);
+        session.onAudio(audio(7, 700, 48000, 2, new byte[4]));
+
+        SessionMetrics metrics = session.metrics();
+        assertAll(
+                () -> assertEquals(SessionState.STREAMING, metrics.state()),
+                () -> assertEquals(100, metrics.connectedAtNanos()),
+                () -> assertEquals(300, metrics.lastActivityNanos()),
+                () -> assertEquals(1, metrics.handshakePacketCount()),
+                () -> assertEquals(1, metrics.audioPacketCount()),
+                () -> assertEquals(4, metrics.audioBytes()),
+                () -> assertEquals(1, metrics.pipeline().acceptedPacketCount())
+        );
+    }
+
+    @Test
+    void incompatibleHandshakeFormatsFailWithSpecificReasons() {
+        assertHandshakeRejected(handshake(44100, 2, 16), "sample rate");
+        assertHandshakeRejected(handshake(48000, 1, 16), "channel");
+        assertHandshakeRejected(handshake(48000, 2, 24), "bit depth");
+    }
+
+    @Test
+    void audioBeforeHandshakeIsAProtocolFailure() {
+        AudioSession session = session(new MutableTicker(1));
+
+        SessionException error = assertThrows(
+                SessionException.class,
+                () -> session.onAudio(audio(1, 1, 48000, 2, new byte[4]))
+        );
+
+        assertTrue(error.getMessage().contains("before handshake"));
+        assertAll(
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertEquals(1, session.metrics().protocolErrorCount()),
+                () -> assertFalse(session.pipeline().metrics().running()),
+                () -> assertNotNull(session.metrics().failureReason())
+        );
+    }
+
+    @Test
+    void duplicateHandshakeFailsAnOtherwiseReadySession() {
+        AudioSession session = readySession();
+
+        SessionException error = assertThrows(
+                SessionException.class,
+                () -> session.onHandshake(handshake(48000, 2, 16))
+        );
+
+        assertTrue(error.getMessage().contains("Duplicate handshake"));
+        assertEquals(SessionState.FAILED, session.state());
+        assertFalse(session.pipeline().metrics().running());
+    }
+
+    @Test
+    void invalidAudioFormatFailsAsProtocolErrorWithoutStreaming() {
+        AudioSession session = readySession();
+
+        assertThrows(
+                SessionException.class,
+                () -> session.onAudio(audio(1, 1, 44100, 2, new byte[4]))
+        );
+
+        assertAll(
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertEquals(1, session.metrics().protocolErrorCount()),
+                () -> assertEquals(0, session.metrics().pipelineErrorCount()),
+                () -> assertEquals(0, session.metrics().audioPacketCount())
+        );
+    }
+
+    @Test
+    void heartbeatUpdatesActivityWithoutChangingReadyState() {
+        MutableTicker ticker = new MutableTicker(10);
+        AudioSession session = session(ticker);
+        ticker.set(20);
+        session.onHandshake(handshake(48000, 2, 16));
+
+        ticker.set(30);
+        session.onHeartbeat(new HeartbeatPacket(2, 3));
+
+        assertAll(
+                () -> assertEquals(SessionState.READY, session.state()),
+                () -> assertEquals(30, session.metrics().lastActivityNanos()),
+                () -> assertEquals(1, session.metrics().heartbeatPacketCount())
+        );
+    }
+
+    @Test
+    void legalUnsupportedControlIsCountedAndIgnoredAfterHandshake() {
+        AudioSession session = readySession();
+
+        session.onControl(new ControlPacket(
+                1,
+                2,
+                ControlPacket.ControlCommand.START
+        ));
+
+        assertAll(
+                () -> assertEquals(SessionState.READY, session.state()),
+                () -> assertEquals(1, session.metrics().ignoredControlPacketCount()),
+                () -> assertTrue(session.pipeline().metrics().running())
+        );
+    }
+
+    @Test
+    void controlBeforeHandshakeIsAnIllegalStateProtocolFailure() {
+        AudioSession session = session(new MutableTicker(1));
+
+        assertThrows(
+                SessionException.class,
+                () -> session.onControl(new ControlPacket(
+                        1,
+                        2,
+                        ControlPacket.ControlCommand.STOP
+                ))
+        );
+
+        assertEquals(SessionState.FAILED, session.state());
+        assertEquals(1, session.metrics().protocolErrorCount());
+    }
+
+    @Test
+    void closeRequestAndChannelInactiveAreIdempotentAndEndClosed() {
+        AudioSession session = readySession();
+
+        session.requestClose();
+        session.requestClose();
+        assertEquals(SessionState.CLOSING, session.state());
+        session.onChannelInactive();
+        session.onChannelInactive();
+
+        assertEquals(SessionState.CLOSED, session.state());
+        assertFalse(session.pipeline().metrics().running());
+    }
+
+    @Test
+    void directChannelInactiveNormallyEndsClosed() {
+        AudioSession session = readySession();
+
+        session.onChannelInactive();
+
+        assertEquals(SessionState.CLOSED, session.state());
+        assertFalse(session.pipeline().metrics().running());
+    }
+
+    @Test
+    void protocolAndPipelineFailuresAreTerminalAndCleanupIsRepeatable() {
+        AudioSession protocolFailure = readySession();
+        protocolFailure.onProtocolError("bad frame");
+        protocolFailure.onProtocolError("later error");
+        protocolFailure.onChannelInactive();
+
+        AudioSession pipelineFailure = readySession();
+        pipelineFailure.onPipelineError("buffer failure", new IllegalStateException("boom"));
+        pipelineFailure.onPipelineError("later failure", new IllegalStateException("later"));
+        pipelineFailure.onChannelInactive();
+
+        assertAll(
+                () -> assertEquals(SessionState.FAILED, protocolFailure.state()),
+                () -> assertEquals(1, protocolFailure.metrics().protocolErrorCount()),
+                () -> assertEquals("bad frame", protocolFailure.metrics().failureReason()),
+                () -> assertFalse(protocolFailure.pipeline().metrics().running()),
+                () -> assertEquals(SessionState.FAILED, pipelineFailure.state()),
+                () -> assertEquals(1, pipelineFailure.metrics().pipelineErrorCount()),
+                () -> assertEquals("buffer failure", pipelineFailure.metrics().failureReason()),
+                () -> assertFalse(pipelineFailure.pipeline().metrics().running())
+        );
+    }
+
+    private static void assertHandshakeRejected(HandshakePacket packet, String reasonFragment) {
+        AudioSession session = session(new MutableTicker(1));
+
+        SessionException error = assertThrows(
+                SessionException.class,
+                () -> session.onHandshake(packet)
+        );
+
+        assertTrue(error.getMessage().toLowerCase().contains(reasonFragment));
+        assertEquals(SessionState.FAILED, session.state());
+        assertEquals(1, session.metrics().protocolErrorCount());
+    }
+
+    private static AudioSession readySession() {
+        AudioSession session = session(new MutableTicker(1));
+        session.onHandshake(handshake(48000, 2, 16));
+        return session;
+    }
+
+    private static AudioSession session(LongSupplier ticker) {
+        return new AudioSession(
+                "test-session",
+                new AudioPipeline(PcmAudioFormat.DESKTOP_PCM, 16),
+                ticker
+        );
+    }
+
+    private static HandshakePacket handshake(int sampleRate, int channels, int bitDepth) {
+        return new HandshakePacket(1, 2, sampleRate, (byte) channels, (byte) bitDepth);
+    }
+
+    private static AudioPacket audio(
+            long sequence,
+            long timestamp,
+            int sampleRate,
+            int channels,
+            byte[] pcm
+    ) {
+        return new AudioPacket(
+                sequence,
+                timestamp,
+                sampleRate,
+                (byte) channels,
+                (short) 20,
+                pcm
+        );
+    }
+
+    private static final class MutableTicker implements LongSupplier {
+        private final AtomicLong value;
+
+        private MutableTicker(long initialValue) {
+            value = new AtomicLong(initialValue);
+        }
+
+        private void set(long newValue) {
+            value.set(newValue);
+        }
+
+        @Override
+        public long getAsLong() {
+            return value.get();
+        }
+    }
+}

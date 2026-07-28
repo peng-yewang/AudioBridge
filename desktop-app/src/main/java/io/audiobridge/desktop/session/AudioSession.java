@@ -1,0 +1,278 @@
+package io.audiobridge.desktop.session;
+
+import io.audiobridge.desktop.audio.PcmAudioFormat;
+import io.audiobridge.desktop.audio.pipeline.AudioPipeline;
+import io.audiobridge.protocol.PacketHeader;
+import io.audiobridge.protocol.message.AudioPacket;
+import io.audiobridge.protocol.message.ControlPacket;
+import io.audiobridge.protocol.message.HandshakePacket;
+import io.audiobridge.protocol.message.HeartbeatPacket;
+
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+
+public final class AudioSession {
+    private static final System.Logger LOGGER =
+            System.getLogger(AudioSession.class.getName());
+
+    private final String sessionId;
+    private final AudioPipeline pipeline;
+    private final LongSupplier nanoTime;
+    private final long connectedAtNanos;
+    private final AtomicLong handshakePacketCount = new AtomicLong();
+    private final AtomicLong audioPacketCount = new AtomicLong();
+    private final AtomicLong audioBytes = new AtomicLong();
+    private final AtomicLong heartbeatPacketCount = new AtomicLong();
+    private final AtomicLong ignoredControlPacketCount = new AtomicLong();
+    private final AtomicLong protocolErrorCount = new AtomicLong();
+    private final AtomicLong pipelineErrorCount = new AtomicLong();
+
+    private volatile SessionState state = SessionState.CONNECTED;
+    private volatile long lastActivityNanos;
+    private volatile String failureReason;
+
+    public AudioSession(String sessionId, AudioPipeline pipeline) {
+        this(sessionId, pipeline, System::nanoTime);
+    }
+
+    AudioSession(String sessionId, AudioPipeline pipeline, LongSupplier nanoTime) {
+        this.sessionId = Objects.requireNonNull(sessionId, "Session id must not be null");
+        this.pipeline = Objects.requireNonNull(pipeline, "Audio pipeline must not be null");
+        this.nanoTime = Objects.requireNonNull(nanoTime, "Clock must not be null");
+        connectedAtNanos = nanoTime.getAsLong();
+        lastActivityNanos = connectedAtNanos;
+    }
+
+    public SessionState state() {
+        return state;
+    }
+
+    public AudioPipeline pipeline() {
+        return pipeline;
+    }
+
+    public void onHandshake(HandshakePacket packet) {
+        Objects.requireNonNull(packet, "Handshake packet must not be null");
+        handshakePacketCount.incrementAndGet();
+        touch();
+        if(state != SessionState.CONNECTED) {
+            throw rejectProtocol("Duplicate handshake in state " + state);
+        }
+
+        transition(SessionEvent.HANDSHAKE_RECEIVED);
+        validateHandshake(packet);
+        try {
+            pipeline.start();
+        } catch(RuntimeException e) {
+            failPipeline("Failed to start audio pipeline", e);
+            throw new SessionException("Failed to start audio pipeline", e);
+        }
+        transition(SessionEvent.HANDSHAKE_ACCEPTED);
+    }
+
+    public void onAudio(AudioPacket packet) {
+        Objects.requireNonNull(packet, "Audio packet must not be null");
+        touch();
+        if(state == SessionState.CONNECTED || state == SessionState.NEGOTIATING) {
+            throw rejectProtocol("Audio received before handshake was accepted");
+        }
+        if(state != SessionState.READY && state != SessionState.STREAMING) {
+            throw rejectProtocol("Audio is not valid in state " + state);
+        }
+
+        try {
+            pipeline.accept(packet);
+        } catch(IllegalArgumentException e) {
+            throw rejectProtocol("Invalid audio packet: " + e.getMessage(), e);
+        } catch(RuntimeException e) {
+            failPipeline("Audio pipeline rejected packet unexpectedly", e);
+            throw new SessionException("Audio pipeline rejected packet unexpectedly", e);
+        }
+
+        transition(SessionEvent.AUDIO_RECEIVED);
+        audioPacketCount.incrementAndGet();
+        audioBytes.addAndGet(packet.pcmData().length);
+    }
+
+    public void onHeartbeat(HeartbeatPacket packet) {
+        Objects.requireNonNull(packet, "Heartbeat packet must not be null");
+        if(!isLiveState()) {
+            return;
+        }
+        transition(SessionEvent.HEARTBEAT_RECEIVED);
+        heartbeatPacketCount.incrementAndGet();
+        touch();
+    }
+
+    public void onControl(ControlPacket packet) {
+        Objects.requireNonNull(packet, "Control packet must not be null");
+        touch();
+        if(state != SessionState.READY && state != SessionState.STREAMING) {
+            throw rejectProtocol("Control " + packet.command() + " is not valid in state " + state);
+        }
+        transition(SessionEvent.CONTROL_IGNORED);
+        ignoredControlPacketCount.incrementAndGet();
+        LOGGER.log(
+                System.Logger.Level.WARNING,
+                "Ignoring unsupported control {0} for session {1}",
+                packet.command(),
+                sessionId
+        );
+    }
+
+    public void requestClose() {
+        if(state == SessionState.CLOSED || state == SessionState.FAILED) {
+            pipeline.stop();
+            return;
+        }
+        transition(SessionEvent.CLOSE_REQUESTED);
+        pipeline.stop();
+    }
+
+    public void onChannelInactive() {
+        if(state == SessionState.FAILED || state == SessionState.CLOSED) {
+            pipeline.stop();
+            return;
+        }
+        transition(SessionEvent.CLOSE_REQUESTED);
+        transition(SessionEvent.CHANNEL_INACTIVE);
+        pipeline.stop();
+    }
+
+    public void onProtocolError(String reason) {
+        failProtocol(reason);
+    }
+
+    public void onPipelineError(String reason, Throwable cause) {
+        failPipeline(reason, cause);
+    }
+
+    public SessionMetrics metrics() {
+        return new SessionMetrics(
+                sessionId,
+                state,
+                connectedAtNanos,
+                lastActivityNanos,
+                handshakePacketCount.get(),
+                audioPacketCount.get(),
+                audioBytes.get(),
+                heartbeatPacketCount.get(),
+                ignoredControlPacketCount.get(),
+                protocolErrorCount.get(),
+                pipelineErrorCount.get(),
+                failureReason,
+                pipeline.metrics()
+        );
+    }
+
+    private void validateHandshake(HandshakePacket packet) {
+        if(packet.header().version() != PacketHeader.VERSION) {
+            throw rejectProtocol(
+                    "Unsupported protocol version: " + Byte.toUnsignedInt(packet.header().version())
+            );
+        }
+        if(packet.sampleRate() != PcmAudioFormat.DESKTOP_PCM.sampleRate()) {
+            throw rejectProtocol("Unsupported sample rate: " + packet.sampleRate());
+        }
+        int channels = Byte.toUnsignedInt(packet.channels());
+        if(channels != PcmAudioFormat.DESKTOP_PCM.channels()) {
+            throw rejectProtocol("Unsupported channel count: " + channels);
+        }
+        int bitDepth = Byte.toUnsignedInt(packet.bitDepth());
+        if(bitDepth != PcmAudioFormat.DESKTOP_PCM.bitDepth()) {
+            throw rejectProtocol("Unsupported bit depth: " + bitDepth);
+        }
+    }
+
+    private SessionException rejectProtocol(String reason) {
+        failProtocol(reason);
+        return new SessionException(reason);
+    }
+
+    private SessionException rejectProtocol(String reason, Throwable cause) {
+        failProtocol(reason);
+        return new SessionException(reason, cause);
+    }
+
+    private void failProtocol(String reason) {
+        Objects.requireNonNull(reason, "Protocol failure reason must not be null");
+        if(state == SessionState.FAILED || state == SessionState.CLOSED) {
+            pipeline.stop();
+            return;
+        }
+        failureReason = reason;
+        protocolErrorCount.incrementAndGet();
+        transition(SessionEvent.PROTOCOL_ERROR);
+        pipeline.stop();
+    }
+
+    private void failPipeline(String reason, Throwable cause) {
+        Objects.requireNonNull(reason, "Pipeline failure reason must not be null");
+        if(state == SessionState.FAILED || state == SessionState.CLOSED) {
+            pipeline.stop();
+            return;
+        }
+        failureReason = reason;
+        pipelineErrorCount.incrementAndGet();
+        transition(SessionEvent.PIPELINE_ERROR);
+        pipeline.stop();
+    }
+
+    private void touch() {
+        lastActivityNanos = nanoTime.getAsLong();
+    }
+
+    private boolean isLiveState() {
+        return state == SessionState.CONNECTED
+                || state == SessionState.NEGOTIATING
+                || state == SessionState.READY
+                || state == SessionState.STREAMING;
+    }
+
+    private void transition(SessionEvent event) {
+        SessionState next = switch(event) {
+            case HANDSHAKE_RECEIVED -> requireState(event, SessionState.CONNECTED, SessionState.NEGOTIATING);
+            case HANDSHAKE_ACCEPTED -> requireState(event, SessionState.NEGOTIATING, SessionState.READY);
+            case AUDIO_RECEIVED -> switch(state) {
+                case READY -> SessionState.STREAMING;
+                case STREAMING -> SessionState.STREAMING;
+                default -> illegalTransition(event);
+            };
+            case HEARTBEAT_RECEIVED -> isLiveState() ? state : illegalTransition(event);
+            case CONTROL_IGNORED -> switch(state) {
+                case READY, STREAMING -> state;
+                default -> illegalTransition(event);
+            };
+            case CLOSE_REQUESTED -> switch(state) {
+                case CONNECTED, NEGOTIATING, READY, STREAMING -> SessionState.CLOSING;
+                case CLOSING, CLOSED, FAILED -> state;
+            };
+            case CHANNEL_INACTIVE -> switch(state) {
+                case CLOSING -> SessionState.CLOSED;
+                case CLOSED, FAILED -> state;
+                default -> illegalTransition(event);
+            };
+            case PROTOCOL_ERROR, PIPELINE_ERROR -> switch(state) {
+                case CLOSED, FAILED -> state;
+                default -> SessionState.FAILED;
+            };
+        };
+        state = next;
+    }
+
+    private SessionState requireState(
+            SessionEvent event,
+            SessionState required,
+            SessionState next
+    ) {
+        if(state != required) {
+            return illegalTransition(event);
+        }
+        return next;
+    }
+
+    private SessionState illegalTransition(SessionEvent event) {
+        throw new IllegalStateException("Illegal session transition: " + state + " + " + event);
+    }
+}

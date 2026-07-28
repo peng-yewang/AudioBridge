@@ -1,672 +1,83 @@
-# AudioBridge State Machine Design
+# AudioBridge State Machine
 
-> Version: v1.0  
-> Status: Draft  
-> Last Updated: 2026-07-22
+> Desktop Audio Core status: session state machine implemented
+> Last updated: 2026-07-28
 
+## 1. State ownership
 
-# 1. Overview
-
-This document defines the state machines used by AudioBridge.
-
-The system contains several independent state machines:
-
-- Application State
-- Connection State
-- Audio Session State
-- Playback State
-- Error Recovery State
-
-
-The purpose is to provide predictable lifecycle management.
-
-
----
-
-# 2. Design Principles
-
-
-## 2.1 Explicit State
-
-All important lifecycle changes must be represented by explicit states.
-
-
-Bad:
-
+`AudioSession` exclusively owns Desktop connection/session state. Other code
+can observe `state()` and immutable metrics, but no state setter exists. Packet
+handlers call event methods instead of assigning states.
 
 ```java
-if(connection != null && playing)
-```
-
-
-Good:
-
-
-```java
-ConnectionState.STREAMING
-```
-
-
----
-
-## 2.2 State Transition Only
-
-State changes must happen through controlled transitions.
-
-
-Example:
-
-
-```
-CONNECTED
-
-        |
-
-        v
-
-
-STREAMING
-
-```
-
-
-No module can directly modify another module state.
-
-
----
-
-# 3. Application State Machine
-
-
-```mermaid
-stateDiagram-v2
-
-
-[*] --> STARTING
-
-
-STARTING --> READY
-
-
-READY --> DISCOVERING
-
-
-DISCOVERING --> READY
-
-
-READY --> STOPPING
-
-
-STOPPING --> STOPPED
-
-
-STOPPED --> [*]
-
-```
-
----
-
-# 4. Application States
-
-
-## STARTING
-
-
-Application initialization.
-
-
-Tasks:
-
-- Load configuration
-- Initialize modules
-- Prepare services
-
-
----
-
-## READY
-
-
-System ready.
-
-
-Can:
-
-- Discover devices
-- Connect
-
-
----
-
-## DISCOVERING
-
-
-Searching available devices.
-
-
----
-
-## STOPPING
-
-
-Release resources.
-
-
----
-
-## STOPPED
-
-
-Application terminated.
-
-
----
-
-# 5. Connection State Machine
-
-
-```mermaid
-stateDiagram-v2
-
-
-[*] --> DISCONNECTED
-
-
-DISCONNECTED --> CONNECTING
-
-
-CONNECTING --> CONNECTED
-
-
-CONNECTED --> AUTHENTICATING
-
-
-AUTHENTICATING --> READY
-
-
-READY --> STREAMING
-
-
-STREAMING --> RECONNECTING
-
-
-RECONNECTING --> CONNECTING
-
-
-CONNECTING --> DISCONNECTED
-
-
-STREAMING --> DISCONNECTED
-
-
-```
-
-
----
-
-# 6. Connection States
-
-
-## DISCONNECTED
-
-
-No active session.
-
-
----
-
-## CONNECTING
-
-
-TCP connection establishing.
-
-
----
-
-## CONNECTED
-
-
-TCP established.
-
-
-Waiting for handshake.
-
-
----
-
-## AUTHENTICATING
-
-
-Exchange protocol information.
-
-
-Verify:
-
-- Version
-- Capability
-
-
----
-
-## READY
-
-
-Connection available.
-
-No audio stream.
-
-
----
-
-## STREAMING
-
-
-Audio transmission active.
-
-
----
-
-## RECONNECTING
-
-
-Temporary failure recovery.
-
-
----
-
-# 7. Audio Session State Machine
-
-
-```mermaid
-stateDiagram-v2
-
-
-[*] --> IDLE
-
-
-IDLE --> PREPARING
-
-
-PREPARING --> CAPTURING
-
-
-CAPTURING --> BUFFERING
-
-
-BUFFERING --> PLAYING
-
-
-PLAYING --> PAUSED
-
-
-PAUSED --> PLAYING
-
-
-PLAYING --> STOPPING
-
-
-STOPPING --> IDLE
-
-
-```
-
-
----
-
-# 8. Audio States
-
-
-## IDLE
-
-
-No audio session.
-
-
----
-
-## PREPARING
-
-
-Initialize:
-
-- Audio capture
-- Buffer
-- Network
-
-
----
-
-## CAPTURING
-
-
-Android:
-
-AudioRecord active.
-
-
----
-
-## BUFFERING
-
-
-Waiting for enough data.
-
-
-Purpose:
-
-Avoid startup glitches.
-
-
----
-
-## PLAYING
-
-
-Normal playback.
-
-
----
-
-## PAUSED
-
-
-Audio temporarily stopped.
-
-
----
-
-## STOPPING
-
-
-Release audio resources.
-
-
----
-
-# 9. Playback State Machine
-
-
-Desktop only.
-
-
-```mermaid
-stateDiagram-v2
-
-
-[*] --> STOPPED
-
-
-STOPPED --> STARTING
-
-
-STARTING --> RUNNING
-
-
-RUNNING --> BUFFER_EMPTY
-
-
-BUFFER_EMPTY --> RUNNING
-
-
-RUNNING --> STOPPED
-
-
-```
-
-
----
-
-# 10. Buffer State
-
-
-```mermaid
-stateDiagram-v2
-
-
-EMPTY
-
-
-EMPTY --> NORMAL
-
-
-NORMAL --> FULL
-
-
-FULL --> NORMAL
-
-
-NORMAL --> EMPTY
-
-
-```
-
-
----
-
-# 11. Buffer Handling
-
-
-## Empty
-
-
-Cause:
-
-Network delay.
-
-
-Action:
-
-
-Insert silence frame.
-
-
----
-
-## Normal
-
-
-Normal operation.
-
-
----
-
-## Full
-
-
-Cause:
-
-Network faster than playback.
-
-
-Action:
-
-
-Drop oldest packets.
-
-
----
-
-# 12. Error State
-
-
-```mermaid
-stateDiagram-v2
-
-
-[*] --> NORMAL
-
-
-NORMAL --> WARNING
-
-
-WARNING --> RECOVERING
-
-
-RECOVERING --> NORMAL
-
-
-RECOVERING --> FAILED
-
-
-FAILED --> [*]
-
-
-```
-
-
----
-
-# 13. Error Handling Rules
-
-
-## Network Error
-
-
-Flow:
-
-
-```
-STREAMING
-
-↓
-
-RECONNECTING
-
-↓
-
-CONNECTING
-
-↓
-
-STREAMING
-
-```
-
-
----
-
-## Audio Error
-
-
-Flow:
-
-
-```
-PLAYING
-
-↓
-
-STOPPING
-
-↓
-
-PREPARING
-
-↓
-
-PLAYING
-
-```
-
-
----
-
-# 14. State Event Model
-
-
-State transition example:
-
-
-```
-Event:
-
-ConnectionLost
-
-
-Current:
-
-STREAMING
-
-
-Next:
-
-RECONNECTING
-
-```
-
-
-Events:
-
-
-| Event | Description |
-|-|-|
-| DeviceFound | Discovery result |
-| ConnectSuccess | TCP connected |
-| HandshakeSuccess | Protocol ready |
-| AudioStart | Start stream |
-| NetworkLost | Connection lost |
-| BufferEmpty | Audio starvation |
-| StopRequest | User stop |
-
-
----
-
-# 15. Implementation Guidance
-
-
-Recommended implementation:
-
-
-```java
-public interface StateMachine<S,E>{
-
-
-    void dispatch(E event);
-
-
-    S currentState();
-
-
+public enum SessionState {
+    CONNECTED,
+    NEGOTIATING,
+    READY,
+    STREAMING,
+    CLOSING,
+    CLOSED,
+    FAILED
 }
-
 ```
 
+## 2. State flow
 
-Each module owns its state machine.
+```mermaid
+stateDiagram-v2
+    [*] --> CONNECTED: channelActive
+    CONNECTED --> NEGOTIATING: HANDSHAKE_RECEIVED
+    NEGOTIATING --> READY: HANDSHAKE_ACCEPTED
+    READY --> STREAMING: first valid AUDIO_RECEIVED
+    STREAMING --> STREAMING: valid AUDIO_RECEIVED
+    CONNECTED --> CLOSING: CLOSE_REQUESTED
+    NEGOTIATING --> CLOSING: CLOSE_REQUESTED
+    READY --> CLOSING: CLOSE_REQUESTED
+    STREAMING --> CLOSING: CLOSE_REQUESTED
+    CLOSING --> CLOSED: CHANNEL_INACTIVE
+    CONNECTED --> FAILED: PROTOCOL_ERROR / PIPELINE_ERROR
+    NEGOTIATING --> FAILED: PROTOCOL_ERROR / PIPELINE_ERROR
+    READY --> FAILED: PROTOCOL_ERROR / PIPELINE_ERROR
+    STREAMING --> FAILED: PROTOCOL_ERROR / PIPELINE_ERROR
+```
 
+Direct `CHANNEL_INACTIVE` first applies the close-request transition and then
+finishes in `CLOSED`. `FAILED` remains the terminal state after a failed channel
+becomes inactive so the failure reason remains observable.
 
----
+## 3. Events and rules
 
-# 16. State Ownership
+Implemented events include:
 
+- `HANDSHAKE_RECEIVED`
+- `HANDSHAKE_ACCEPTED`
+- `AUDIO_RECEIVED`
+- `HEARTBEAT_RECEIVED`
+- `CONTROL_IGNORED`
+- `CLOSE_REQUESTED`
+- `CHANNEL_INACTIVE`
+- `PROTOCOL_ERROR`
+- `PIPELINE_ERROR`
 
-| State | Owner |
-|-|-|
-| Application | ApplicationManager |
-| Connection | SessionManager |
-| Audio | AudioSession |
-| Playback | AudioRenderer |
-| Buffer | BufferManager |
+Rules:
 
+- Only the first handshake in `CONNECTED` is legal.
+- Audio before `READY`, a repeated handshake, incompatible format, and control
+  in an illegal state are protocol errors.
+- The first valid audio packet changes `READY` to `STREAMING`.
+- Heartbeats update activity for a live session without changing state.
+- A syntactically valid but unsupported control in `READY` or `STREAMING` is
+  warned, counted, and ignored without closing the connection.
+- Decoder-detected malformed control is a protocol error and closes the channel.
+- `CLOSED` and `FAILED` stop the pipeline; repeated cleanup is harmless.
 
----
+## 4. Error classification
 
-# 17. Future Extension
+Peer ordering/format errors and corrupted frames increment the protocol-error
+metric. Unexpected pipeline/handler failures increment the pipeline-error
+metric. Both store the first clear reason, stop the pipeline, enter `FAILED`,
+and lead the network handler to close the channel.
 
-
-Future states may include:
-
-- CONNECTING_SECURE
-- DEVICE_AUTHENTICATED
-- MULTI_CHANNEL_SYNC
-- LOW_LATENCY_MODE
-
-
----
-
-# End
-
-
-This document defines AudioBridge lifecycle management.
-
-All modules should implement lifecycle control according to this design.
+Application, reconnection, playback-device, and Android capture state machines
+remain future work and must not be inferred from this implemented Desktop
+session state.

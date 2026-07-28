@@ -1,744 +1,104 @@
-# AudioBridge Audio Pipeline Design
+# AudioBridge Audio Pipeline
 
-> Version: v1.0  
-> Status: Draft  
-> Last Updated: 2026-07-22
+> Desktop Audio Core status: receive pipeline implemented
+> Last updated: 2026-07-28
 
+## 1. Current scope
 
-# 1. Overview
+The implemented pipeline covers decoded Desktop PCM reception and bounded
+buffering only:
 
-This document defines the audio processing pipeline of AudioBridge.
-
-The audio pipeline is responsible for:
-
-- Capturing audio
-- Processing PCM data
-- Packetizing audio frames
-- Network transmission
-- Buffer management
-- Audio rendering
-
-
-The main goal:
-
-Provide stable, low latency and high quality audio playback.
-
-
----
-
-# 2. Audio Pipeline Overview
-
-
-```mermaid
-flowchart LR
-
-
-A[Android System Audio]
-
-
--->
-
-B[AudioPlaybackCapture]
-
-
--->
-
-C[PCM Frame]
-
-
--->
-
-D[Audio Packet]
-
-
--->
-
-E[TCP Transport]
-
-
--->
-
-F[Packet Decoder]
-
-
--->
-
-G[Jitter Buffer]
-
-
--->
-
-H[Ring Buffer]
-
-
--->
-
-I[Audio Renderer]
-
-
--->
-
-J[WASAPI]
-
-
--->
-
-K[Speaker/DAC]
-
+```text
+PacketDecoder -> AudioSession -> AudioPipeline -> PcmRingBuffer
 ```
 
----
+Android capture, a jitter buffer, a renderer, JNA, and WASAPI are not part of
+this phase.
 
-# 3. Audio Format
+## 2. Accepted format
 
+The current Desktop accepts exactly one format:
 
-Version 1.0 uses:
-
-
-| Parameter | Value |
-|-|-|
+| Property | Value |
+|---|---:|
 | Encoding | PCM |
-| Bit Depth | 16 bit |
-| Channels | Stereo |
-| Sample Format | Signed Integer |
-| Byte Order | Little Endian |
+| Sample rate | 48000 Hz |
+| Channels | 2 |
+| Sample format | signed 16-bit integer |
+| Byte order | little-endian |
+| Sample-frame size | 4 bytes |
 
+The earlier draft list of 44100/48000/96000 Hz described possible future
+capabilities, not current support. There is no resampler or format converter.
 
----
+For a 20 ms packet, the expected PCM size is 3840 bytes:
 
-# 4. Sample Rate
-
-
-Supported sample rates:
-
-
-| Mode | Rate |
-|-|-|
-| Standard | 44100 Hz |
-| HiFi | 48000 Hz |
-| Future | 96000 Hz |
-
-
-Default:
-
-
-```
-48000 Hz
+```text
+48000 samples/s * 0.020 s * 2 channels * 2 bytes = 3840 bytes
 ```
 
+## 3. PcmAudioFormat
 
-Reason:
+`PcmAudioFormat` is immutable and validates positive sample rate, channels,
+whole-byte bit depth, byte order, and frame-size arithmetic. The supported
+Desktop constant derives its four-byte frame size from `channels * bitDepth / 8`.
 
-- Android compatibility
-- WASAPI compatibility
-- Music playback standard
+Wire v1 does not carry encoding, signedness, or byte order fields. In the
+current draft protocol they are fixed PCM/signed/little-endian constraints.
 
-
----
-
-# 5. Audio Frame
-
-
-Audio data is processed by frame.
-
-
-Example:
-
-
-```
-Sample Rate:
-
-48000 Hz
-
-
-Frame Duration:
-
-20 ms
-
-
-Samples:
-
-48000 * 0.02
-
-=
-
-960 samples
-
-
-Stereo:
-
-960 * 2
-
-
-PCM bytes:
-
-960 * 2 * 2
-
-=
-
-3840 bytes
-
-```
-
-
-Therefore:
-
-
-One audio frame:
-
-```
-3840 bytes
-```
-
-
----
-
-# 6. Android Capture Pipeline
-
-
-```mermaid
-flowchart TB
-
-
-SystemAudio
-
--->
-
-AudioPlaybackCapture
-
--->
-
-AudioRecord
-
--->
-
-PCM Buffer
-
--->
-
-Frame Split
-
--->
-
-Encoder
-
--->
-
-Network
-
-
-```
-
-
----
-
-# 7. Android Capture Requirements
-
-
-Capture component must:
-
-
-- Run inside Foreground Service
-- Avoid UI dependency
-- Maintain stable sampling
-- Handle interruption
-
-
----
-
-# 8. PCM Processing
-
-
-Input:
-
-
-```
-AudioRecord Buffer
-
-```
-
-
-Processing:
-
-
-```
-Raw PCM
-
-↓
-
-Frame Split
-
-↓
-
-Timestamp
-
-↓
-
-Packet Header
-
-↓
-
-Network
-
-
-```
-
-
----
-
-# 9. Packet Timing
-
-
-Every audio frame contains:
-
-
-```
-Sequence Number
-
-Timestamp
-
-Duration
-
-PCM Data
-
-```
-
-
-Example:
-
-
-```
-Frame 100
-
-Timestamp:
-
-10:00:01.123456
-
-
-Duration:
-
-20ms
-
-```
-
-
----
-
-# 10. Desktop Receiving Pipeline
-
-
-```mermaid
-flowchart LR
-
-
-TCP
-
--->
-
-Decoder
-
--->
-
-Packet Queue
-
--->
-
-Jitter Buffer
-
--->
-
-Ring Buffer
-
--->
-
-Renderer
-
-
-```
-
-
----
-
-# 11. Jitter Buffer
-
-
-## Purpose
-
-
-Network delay is not constant.
-
-
-Example:
-
-
-```
-Packet Arrival
-
-
-10ms
-
-30ms
-
-5ms
-
-50ms
-
-
-```
-
-
-Jitter Buffer converts unstable arrival into stable output.
-
-
----
-
-# 12. Jitter Buffer Strategy
-
-
-Initial buffer:
-
-
-```
-50ms
-
-```
-
-
-Dynamic adjustment:
-
-
-```
-Low latency mode:
-
-20ms
-
-
-Stable mode:
-
-100ms
-
-```
-
-
----
-
-# 13. Ring Buffer
-
-
-The Ring Buffer connects network and audio rendering.
-
-
-Structure:
-
-
-```
-+-----------------------+
-
-|                       |
-
-|   PCM Data            |
-
-|                       |
-
-+-----------------------+
-
-        ↑
-
-     Write
-
-
-        ↓
-
-      Read
-
-
-```
-
-
----
-
-# 14. Buffer State
-
-
-Buffer states:
-
-
-| State | Meaning |
-|-|-|
-| Empty | Audio starvation |
-| Normal | Stable |
-| Full | Network too fast |
-
-
----
-
-# 15. Buffer Underflow
-
-
-Problem:
-
-
-```
-Ring Buffer Empty
-
-↓
-
-No PCM Data
-
-↓
-
-Audio Crackle
-
-```
-
-
-Solution:
-
-
-Insert silence.
-
-
-```
-Empty Buffer
-
-↓
-
-Generate Zero PCM
-
-↓
-
-Continue Playback
-
-```
-
-
----
-
-# 16. Buffer Overflow
-
-
-Problem:
-
-
-```
-Network faster than playback
-
-↓
-
-Memory growth
-
-↓
-
-Latency increase
-
-```
-
-
-Solution:
-
-
-Drop oldest frames.
-
-
----
-
-# 17. Desktop Audio Renderer
-
-
-Interface:
-
+## 4. AudioPipeline lifecycle
 
 ```java
-public interface AudioRenderer {
-
-
-    void start();
-
-
-    void write(byte[] pcm);
-
-
-    void stop();
-
-
-}
-
+void start();
+void accept(AudioPacket packet);
+int read(byte[] destination, int offset, int length);
+void stop();
+void reset();
+AudioPipelineMetrics metrics();
 ```
 
-
-Implementation:
-
-
-Version 1:
-
-
-```
-WasapiRenderer
-
-```
-
-
-Future:
-
-
-```
-AsioRenderer
-
-PipeWireRenderer
-
-CoreAudioRenderer
-
-```
-
-
----
-
-# 18. WASAPI Design
-
-
-Desktop uses:
-
-
-```
-JNA
-
-+
-
-WASAPI
-
-```
-
-
-Architecture:
-
-
-```
-Java
-
-↓
-
-JNA
-
-↓
-
-Native Windows API
-
-↓
-
-Audio Device
-
-
-```
-
-
----
-
-# 19. Latency Calculation
-
-
-Total latency:
-
-
-```
-Capture Buffer
-
-+
-
-Network Delay
-
-+
-
-Jitter Buffer
-
-+
-
-Render Buffer
-
-```
-
-
-Target:
-
-
-```
-<50ms
-
-```
-
-
-Example:
-
-
-```
-Capture:
-
-10ms
-
-
-Network:
-
-10ms
-
-
-Jitter:
-
-20ms
-
-
-Render:
-
-10ms
-
-
-Total:
-
-50ms
-
-```
-
-
----
-
-# 20. Performance Rules
-
-
-Audio thread:
-
-
-Allowed:
-
-- Buffer read
-- PCM copy
-
-
-Forbidden:
-
-- Logging
-- Allocation
-- Network operation
-- UI update
-
-
----
-
-# 21. Future Optimization
-
-
-Possible improvements:
-
-
-- Opus codec
-- FLAC transport
-- Adaptive bitrate
-- UDP transport
-- Hardware timestamp
-
-
----
-
-# End
-
-
-This document defines the AudioBridge audio pipeline.
-
-All audio related implementations must follow this design.
+- `start` and `stop` are idempotent.
+- `accept` is valid only while running.
+- `accept` validates sample rate, channels, the configured 16-bit format, and
+  PCM sample-frame alignment before changing the buffer.
+- `read` returns only bytes copied and never generates silence.
+- `reset` stops the pipeline, clears the buffer and metrics, and clears last
+  sequence/timestamp state.
+- The pipeline has no Netty, JavaFX, JNA, or WASAPI dependency.
+
+`accept` takes the shared side of a non-fair lifecycle lock with `tryLock`, so
+the packet path never waits for `start`, `stop`, or `reset`. Lifecycle methods
+take the exclusive side and return only after any accepted write that entered
+earlier has finished. Consequently `stop/reset` cannot return before a late
+packet write or metric update. In the current Session integration all producer
+lifecycle events are additionally serialized by the Channel EventLoop.
+
+## 5. Fixed-capacity ring buffer
+
+`PcmRingBuffer` owns a constructor-allocated `byte[]`. Capacity, offsets, and
+lengths are sample-frame aligned. Wraparound uses at most two array copies.
+
+Normal producer and consumer paths use a non-fair `ReentrantLock.tryLock`:
+
+- Producer contention discards the complete incoming write and increments
+  `contentionDroppedBytes`.
+- Consumer contention returns zero and increments `underflowCount`.
+- Overflow drops the oldest complete sample frames to preserve low latency.
+- An input larger than capacity retains only its newest aligned suffix.
+- Underflow returns available complete frames; the future renderer fills the
+  rest with silence.
+
+Metrics expose capacity, current occupancy, written/read bytes, overflow count,
+overflow-dropped bytes, contention-dropped bytes, underflow count, and high
+watermark.
+
+The default per-session capacity is 19200 bytes, equal to 100 ms at the fixed
+format. This is a bounded safety baseline, not a final latency-tuning result.
+
+## 6. Future work
+
+Before playback is complete the project still needs a renderer contract,
+startup prebuffer policy, jitter strategy, WASAPI integration, real-device
+latency measurements, and long-duration contention/GC benchmarks. A lock-free
+buffer is not planned unless those measurements show the current short
+critical sections are a real bottleneck.

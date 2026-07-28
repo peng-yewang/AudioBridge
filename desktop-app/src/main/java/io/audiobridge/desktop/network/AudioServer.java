@@ -143,7 +143,7 @@ public class AudioServer {
 
             try{
 
-                sessionManager.closeAll();
+                sessionManager.closeAll().join();
 
             }
             finally{
