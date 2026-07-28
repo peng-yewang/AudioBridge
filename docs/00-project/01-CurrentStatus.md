@@ -49,8 +49,8 @@ git diff --check
 | Module | Suites | Tests | Failures | Errors | Skipped |
 |---|---:|---:|---:|---:|---:|
 | `protocol:test` | 3 | 28 | 0 | 0 | 0 |
-| `desktop-app:test` | 16 | 113 | 0 | 0 | 0 |
-| **合计** | **19** | **141** | **0** | **0** | **0** |
+| `desktop-app:test` | 16 | 114 | 0 | 0 | 0 |
+| **合计** | **19** | **142** | **0** | **0** | **0** |
 
 `clean build --rerun-tasks`、两个 focused suites 和两个 module suites 都报告 `BUILD SUCCESSFUL`。`git diff --check` 无 whitespace error。`git diff --stat develop...HEAD` 与 source/Wire audit 显示变更限定在此次 handshake response 所需的 protocol、Desktop、测试、协议/架构文档及受版本控制的 wrapper/ignore/support 文档；没有新增依赖，也没有对原有 field 顺序的修改。
 
