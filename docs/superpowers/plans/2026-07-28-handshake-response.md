@@ -701,6 +701,15 @@ For an accepted response, fail the promise with a literal `IllegalStateException
 tasks, and assert Session `FAILED`, one Pipeline error, stopped components, closed Channel, and a
 zero-sized SessionManager after `channelInactive`.
 
+Use `java.lang.reflect.Proxy` to build one package-local `ChannelHandlerContext` whose
+`channel()` returns an opened `EmbeddedChannel`, whose `writeAndFlush` throws a literal
+`IllegalStateException("synchronous write failed")`, and whose `close()` closes that Channel.
+Invoke package-accessible `channelRead0` directly with a valid handshake. Assert the exception
+does not escape, Session becomes `FAILED`, Pipeline stops, and the Channel closes; then call
+`manager.channelInactive(channel.id())` and assert the map is empty. This separately proves the
+defensive synchronous catch rather than relying on Netty's normal conversion of outbound-handler
+throws into failed promises.
+
 - [ ] **Step 4: Add failing no-response and wrong-direction integration tests**
 
 Build a production-order EmbeddedChannel pipeline with `PacketDecoder`, `PacketEncoder`, and the
