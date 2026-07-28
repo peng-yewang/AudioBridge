@@ -86,6 +86,21 @@ class PacketDecoderValidationTest {
     }
 
     @Test
+    void rejectsHandshakeResponseWithNonCanonicalAudioFormat() {
+        ByteBuf frame = header(
+                PacketHeader.MAGIC,
+                PacketHeader.VERSION,
+                PacketType.HANDSHAKE_RESPONSE,
+                15
+        ).writeLong(7L)
+                .writeByte(0)
+                .writeInt(44_100)
+                .writeByte(2)
+                .writeByte(16);
+        assertCorrupted(frame);
+    }
+
+    @Test
     void rejectsAudioPcmLengthThatDoesNotMatchRemainingPayload() {
         ByteBuf frame = header(PacketHeader.MAGIC, PacketHeader.VERSION, PacketType.AUDIO, 14)
                 .writeInt(48000)

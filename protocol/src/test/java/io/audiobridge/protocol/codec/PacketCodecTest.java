@@ -110,6 +110,22 @@ class PacketCodecTest {
     }
 
     @Test
+    void rejectsHandshakeResponseWithNonCanonicalAudioFormat() {
+        assertThrows(IllegalArgumentException.class, () -> new HandshakeResponsePacket(
+                1L, 2L, 3L, HandshakeResponseStatus.ACCEPTED,
+                44_100, (byte) 2, (byte) 16
+        ));
+        assertThrows(IllegalArgumentException.class, () -> new HandshakeResponsePacket(
+                1L, 2L, 3L, HandshakeResponseStatus.ACCEPTED,
+                48_000, (byte) 1, (byte) 16
+        ));
+        assertThrows(IllegalArgumentException.class, () -> new HandshakeResponsePacket(
+                1L, 2L, 3L, HandshakeResponseStatus.ACCEPTED,
+                48_000, (byte) 2, (byte) 24
+        ));
+    }
+
+    @Test
     void rejectsHandshakeResponseWhoseDeclaredLengthDoesNotMatchEncoding() {
         HandshakeResponsePacket packet = new HandshakeResponsePacket(
                 1L, 2L, 3L, HandshakeResponseStatus.ACCEPTED,
@@ -177,7 +193,7 @@ class PacketCodecTest {
     void waitsForTheRestOfAHalfHandshakeResponseWithoutConsumingTheHeader() {
         ByteBuf encoded = encode(new HandshakeResponsePacket(
                 101L, 202L, 303L, HandshakeResponseStatus.INVALID_STATE,
-                44_100, (byte) 1, (byte) 24
+                48_000, (byte) 2, (byte) 16
         ));
         ByteBuf firstHalf = encoded.readRetainedSlice(30);
         ByteBuf secondHalf = encoded.readRetainedSlice(encoded.readableBytes());
@@ -224,7 +240,7 @@ class PacketCodecTest {
     void decodesHandshakeResponseThenHeartbeatDeliveredAsOneStickyTcpRead() {
         ByteBuf response = encode(new HandshakeResponsePacket(
                 31L, 32L, 33L, HandshakeResponseStatus.SERVER_ERROR,
-                96_000, (byte) 2, (byte) 24
+                48_000, (byte) 2, (byte) 16
         ));
         ByteBuf heartbeat = encode(new HeartbeatPacket(41L, 42L));
         ByteBuf combined = Unpooled.wrappedBuffer(response, heartbeat);

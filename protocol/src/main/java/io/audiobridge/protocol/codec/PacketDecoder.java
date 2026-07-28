@@ -142,15 +142,22 @@ public class PacketDecoder
                 } catch(IllegalArgumentException e) {
                     throw new CorruptedFrameException(e.getMessage(), e);
                 }
-                yield new HandshakeResponsePacket(
-                        sequence,
-                        timestamp,
-                        requestSequence,
-                        status,
-                        payload.readInt(),
-                        payload.readByte(),
-                        payload.readByte()
-                );
+                int serverSampleRate = payload.readInt();
+                byte serverChannels = payload.readByte();
+                byte serverBitDepth = payload.readByte();
+                try {
+                    yield new HandshakeResponsePacket(
+                            sequence,
+                            timestamp,
+                            requestSequence,
+                            status,
+                            serverSampleRate,
+                            serverChannels,
+                            serverBitDepth
+                    );
+                } catch(IllegalArgumentException e) {
+                    throw new CorruptedFrameException(e.getMessage(), e);
+                }
 
             }
 
