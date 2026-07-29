@@ -2,6 +2,7 @@ package io.audiobridge.desktop.handler;
 
 import io.audiobridge.desktop.audio.PcmAudioFormat;
 import io.audiobridge.desktop.session.HandshakeDecision;
+import io.audiobridge.desktop.session.PendingHandshake;
 import io.audiobridge.desktop.session.SessionManager;
 import io.audiobridge.desktop.session.SessionRouteResult;
 import io.audiobridge.protocol.Packet;
@@ -55,6 +56,8 @@ public final class AudioChannelHandler extends SimpleChannelInboundHandler<Packe
             SessionRouteResult result = sessionManager.route(ctx.channel().id(), packet);
             if(result.hasHandshakeDecision()) {
                 writeHandshakeResponse(ctx, result.handshakeDecision());
+            } else if(result.hasPendingHandshake()) {
+                observePendingHandshake(ctx, result.pendingHandshake());
             }
         } catch(Throwable failure) {
             LOGGER.log(
@@ -64,6 +67,42 @@ public final class AudioChannelHandler extends SimpleChannelInboundHandler<Packe
                     failure.getMessage()
             );
             failAndClose(ctx, failure);
+        }
+    }
+
+    private void observePendingHandshake(
+            ChannelHandlerContext ctx,
+            PendingHandshake pending
+    ) {
+        pending.readiness().whenComplete((ignored, failure) -> {
+            try {
+                ctx.executor().execute(() -> completePendingHandshake(
+                        ctx,
+                        pending.requestSequence(),
+                        failure
+                ));
+            } catch(RuntimeException schedulingFailure) {
+                failAndClose(ctx, schedulingFailure);
+            }
+        });
+    }
+
+    private void completePendingHandshake(
+            ChannelHandlerContext ctx,
+            long requestSequence,
+            Throwable failure
+    ) {
+        if(!ctx.channel().isActive()) {
+            return;
+        }
+        try {
+            sessionManager.completeHandshake(
+                    ctx.channel().id(),
+                    requestSequence,
+                    failure
+            ).ifPresent(decision -> writeHandshakeResponse(ctx, decision));
+        } catch(Throwable completionFailure) {
+            failAndClose(ctx, completionFailure);
         }
     }
 

@@ -184,6 +184,20 @@ public final class SessionManager {
         }
     }
 
+    public Optional<HandshakeDecision> completeHandshake(
+            ChannelId channelId,
+            long requestSequence,
+            Throwable failure
+    ) {
+        if(channelId == null) {
+            return Optional.empty();
+        }
+        ManagedSession managed = sessions.get(channelId);
+        return managed == null
+                ? Optional.empty()
+                : managed.session().completeHandshake(requestSequence, failure);
+    }
+
     public void channelInactive(ChannelId channelId) {
         if(channelId == null) {
             return;

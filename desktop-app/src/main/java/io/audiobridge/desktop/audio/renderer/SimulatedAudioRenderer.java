@@ -20,6 +20,7 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
     private final BooleanSupplier stopSignal = () -> this.stopRequested;
     private final long periodNanos;
     private final int periodFrames;
+    private final CompletableFuture<Void> start = new CompletableFuture<>();
     private final CompletableFuture<Void> termination = new CompletableFuture<>();
 
     private volatile boolean stopRequested;
@@ -118,18 +119,35 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
     }
 
     @Override
-    public void start() {
+    public CompletableFuture<Void> start() {
+        Throwable failure = null;
         synchronized(lifecycleMonitor) {
             if(renderCycle.state() != RendererState.NEW || renderThread != null) {
-                return;
+                return start;
             }
 
             renderCycle.begin();
             Thread thread = new Thread(this::runRenderLoop, threadName);
             renderThread = thread;
             threadAlive = true;
-            thread.start();
+            try {
+                thread.start();
+                start.complete(null);
+            } catch(RuntimeException | Error startFailure) {
+                failure = startFailure;
+                renderThread = null;
+                threadAlive = false;
+                stopRequested = true;
+                stoppedAtNanos = clock.nanoTime();
+                renderCycle.fail(startFailure);
+                start.completeExceptionally(startFailure);
+                termination.complete(null);
+            }
         }
+        if(failure != null) {
+            reportFailure(failure);
+        }
+        return start;
     }
 
     @Override

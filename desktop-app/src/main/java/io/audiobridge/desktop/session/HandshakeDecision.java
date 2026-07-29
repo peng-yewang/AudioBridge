@@ -7,7 +7,7 @@ import java.util.Objects;
 public record HandshakeDecision(
         long requestSequence,
         HandshakeResponseStatus status
-) {
+) implements HandshakeProgress {
     public HandshakeDecision {
         Objects.requireNonNull(status, "Handshake response status must not be null");
     }
