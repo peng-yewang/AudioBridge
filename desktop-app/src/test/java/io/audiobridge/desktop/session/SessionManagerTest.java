@@ -1050,7 +1050,9 @@ class SessionManagerTest {
 
     @Test
     void missingChannelIdCannotReceivePackets() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = new SessionManager((sessionId, pipeline, listener) -> {
+            throw new AssertionError("Missing-channel routing must not create a renderer");
+        });
         EmbeddedChannel channel = new EmbeddedChannel();
 
         SessionException error = org.junit.jupiter.api.Assertions.assertThrows(

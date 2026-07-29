@@ -245,7 +245,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void validHandshakeEmitsAcceptedResponseAndSequencesDuplicateRejection() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager, () -> 99L);
         AudioSession session = manager.find(channel.id()).orElseThrow();
 
@@ -280,7 +280,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void incompatibleHandshakeEmitsCanonicalUnsupportedFormatResponse() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager, () -> 99L);
 
         channel.writeInbound(new HandshakePacket(7L, 8L, 44_100, (byte) 2, (byte) 16));
@@ -394,7 +394,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void channelLifecycleCreatesRoutesAndRemovesSession() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager);
         AudioSession session = manager.find(channel.id()).orElseThrow();
 
@@ -413,7 +413,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void closesAndFailsChannelForAudioBeforeHandshake() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager);
         AudioSession session = manager.find(channel.id()).orElseThrow();
 
@@ -429,7 +429,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void heartbeatAndLegalUnsupportedControlKeepReadyConnectionOpen() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager);
         AudioSession session = manager.find(channel.id()).orElseThrow();
         channel.writeInbound(handshake(48_000, 2, 16));
@@ -452,7 +452,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void legalControlBeforeHandshakeClosesAsIllegalState() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager);
         AudioSession session = manager.find(channel.id()).orElseThrow();
 
@@ -471,7 +471,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void decoderFailureFailsRemovesAndClosesTheSession() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager);
         AudioSession session = manager.find(channel.id()).orElseThrow();
 
@@ -487,7 +487,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void invalidProtocolVersionClosesWithoutWritingResponseBytes() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = new EmbeddedChannel(
                 new PacketDecoder(),
                 new PacketEncoder(),
@@ -511,7 +511,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void inboundHandshakeResponseClosesWithoutSendingAnotherResponse() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager, () -> 99L);
 
         channel.writeInbound(new HandshakeResponsePacket(
@@ -539,6 +539,19 @@ class AudioChannelHandlerTest {
     private static SessionManager manager(ControllableAudioRenderer renderer) {
         renderer.completeStart();
         return pendingManager(renderer);
+    }
+
+    private static SessionManager simulatedManager() {
+        return new SessionManager((sessionId, pipeline, failureListener) ->
+                new SimulatedAudioRenderer(
+                        sessionId,
+                        pipeline,
+                        RendererConfig.stableDefault(),
+                        new DiscardingPcmOutput(),
+                        JitterSource.none(),
+                        failureListener
+                )
+        );
     }
 
     private static SessionManager pendingManager(ControllableAudioRenderer renderer) {
