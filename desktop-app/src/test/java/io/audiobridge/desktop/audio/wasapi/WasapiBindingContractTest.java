@@ -1,6 +1,7 @@
 package io.audiobridge.desktop.audio.wasapi;
 
 import io.audiobridge.desktop.audio.PcmAudioFormat;
+import com.sun.jna.Function;
 import com.sun.jna.Pointer;
 import com.sun.jna.WString;
 import com.sun.jna.platform.win32.Guid;
@@ -76,6 +77,13 @@ class WasapiBindingContractTest {
                 () -> assertFalse(Modifier.isPublic(AudioClient3.class.getModifiers())),
                 () -> assertFalse(Modifier.isPublic(AudioRenderClient.class.getModifiers()))
         );
+    }
+
+    @Test
+    void comVtableFunctionsUseWindowsAlternateCallingConvention() {
+        Function function = ComObject.vtableFunction(Pointer.createConstant(1));
+
+        assertEquals(Function.ALT_CONVENTION, function.getCallingConvention());
     }
 
     @Test

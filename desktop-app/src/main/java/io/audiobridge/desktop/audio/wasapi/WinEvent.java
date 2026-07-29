@@ -8,7 +8,7 @@ import com.sun.jna.platform.win32.WinNT;
 final class WinEvent implements AutoCloseable {
     private WinNT.HANDLE handle;
 
-    private WinEvent(WinNT.HANDLE handle) {
+    WinEvent(WinNT.HANDLE handle) {
         this.handle = handle;
     }
 

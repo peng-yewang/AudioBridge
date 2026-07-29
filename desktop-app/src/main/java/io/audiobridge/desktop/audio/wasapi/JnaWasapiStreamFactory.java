@@ -15,6 +15,15 @@ import static io.audiobridge.desktop.audio.wasapi.WasapiConstants.E_RENDER;
 
 public final class JnaWasapiStreamFactory implements WasapiStreamFactory {
     private static final int FRAME_SIZE_BYTES = 4;
+    private final EventCreator eventCreator;
+
+    public JnaWasapiStreamFactory() {
+        this(WinEvent::create);
+    }
+
+    JnaWasapiStreamFactory(EventCreator eventCreator) {
+        this.eventCreator = Objects.requireNonNull(eventCreator, "Event creator must not be null");
+    }
 
     @Override
     public WasapiStream open(PcmAudioFormat format, WasapiRendererConfig config) {
@@ -25,8 +34,9 @@ public final class JnaWasapiStreamFactory implements WasapiStreamFactory {
         JnaWasapiStream stream = null;
         try {
             resources.push(ComApartment.open());
-            WinEvent renderEvent = resources.push(WinEvent.create(false));
-            WinEvent stopEvent = resources.push(WinEvent.create(false));
+            EndpointEvents events = createEndpointEvents(resources);
+            WinEvent renderEvent = events.renderEvent();
+            WinEvent stopEvent = events.stopEvent();
 
             MmDeviceEnumerator enumerator = resources.push(createEnumerator());
             MmDevice endpoint = resources.push(defaultRenderEndpoint(enumerator));
@@ -70,6 +80,14 @@ public final class JnaWasapiStreamFactory implements WasapiStreamFactory {
             closePartialStream(stream, resources, failure);
             throw propagate(failure);
         }
+    }
+
+    EndpointEvents createEndpointEvents(NativeResourceStack resources) {
+        NativeResourceStack checkedResources =
+                Objects.requireNonNull(resources, "Resources must not be null");
+        WinEvent renderEvent = checkedResources.push(eventCreator.create(false));
+        WinEvent stopEvent = checkedResources.push(eventCreator.create(true));
+        return new EndpointEvents(renderEvent, stopEvent);
     }
 
     private static MmDeviceEnumerator createEnumerator() {
@@ -232,5 +250,13 @@ public final class JnaWasapiStreamFactory implements WasapiStreamFactory {
             throw error;
         }
         return new IllegalStateException("Unexpected checked WASAPI failure", failure);
+    }
+
+    @FunctionalInterface
+    interface EventCreator {
+        WinEvent create(boolean manualReset);
+    }
+
+    record EndpointEvents(WinEvent renderEvent, WinEvent stopEvent) {
     }
 }

@@ -1,11 +1,13 @@
 package io.audiobridge.desktop.audio.wasapi;
 
+import com.sun.jna.Function;
+import com.sun.jna.Native;
 import com.sun.jna.Pointer;
-import com.sun.jna.platform.win32.COM.COMInvoker;
+import com.sun.jna.PointerType;
 
 import java.util.Objects;
 
-abstract class ComObject extends COMInvoker implements AutoCloseable {
+abstract class ComObject extends PointerType implements AutoCloseable {
     static final int RELEASE_SLOT = 2;
 
     private final Thread ownerThread;
@@ -20,7 +22,13 @@ abstract class ComObject extends COMInvoker implements AutoCloseable {
         Object[] nativeArguments = new Object[arguments.length + 1];
         nativeArguments[0] = getPointer();
         System.arraycopy(arguments, 0, nativeArguments, 1, arguments.length);
-        return _invokeNativeInt(slot, nativeArguments);
+        Pointer vtable = getPointer().getPointer(0);
+        Pointer functionPointer = vtable.getPointer((long) slot * Native.POINTER_SIZE);
+        return vtableFunction(functionPointer).invokeInt(nativeArguments);
+    }
+
+    static Function vtableFunction(Pointer functionPointer) {
+        return Function.getFunction(functionPointer, Function.ALT_CONVENTION);
     }
 
     @Override
