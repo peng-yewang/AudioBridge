@@ -137,18 +137,24 @@ public final class AudioChannelHandler extends SimpleChannelInboundHandler<Packe
     }
 
     private void failAndClose(ChannelHandlerContext ctx, Throwable failure) {
-        try {
-            sessionManager.fail(ctx.channel().id(), failure);
-        } catch(Throwable sessionFailure) {
-            LOGGER.log(
-                    System.Logger.Level.ERROR,
-                    "Unable to record failure for client "
-                            + ctx.channel().id().asLongText(),
-                    sessionFailure
-            );
+        if(sessionManager.abort(ctx.channel().id(), failure)) {
+            return;
         }
+        closeUnmanagedChannel(ctx);
+    }
+
+    private void closeUnmanagedChannel(ChannelHandlerContext ctx) {
         try {
-            ctx.close();
+            ChannelFuture close = ctx.close();
+            close.addListener(future -> {
+                if(!future.isSuccess()) {
+                    LOGGER.log(
+                            System.Logger.Level.ERROR,
+                            "Unable to close client " + ctx.channel().id().asLongText(),
+                            future.cause()
+                    );
+                }
+            });
         } catch(Throwable closeFailure) {
             LOGGER.log(
                     System.Logger.Level.ERROR,
@@ -166,13 +172,12 @@ public final class AudioChannelHandler extends SimpleChannelInboundHandler<Packe
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-        sessionManager.fail(ctx.channel().id(), cause);
         LOGGER.log(
                 System.Logger.Level.ERROR,
                 "Closing client " + ctx.channel().id().asLongText()
                         + " after pipeline failure",
                 cause
         );
-        ctx.close();
+        failAndClose(ctx, cause);
     }
 }

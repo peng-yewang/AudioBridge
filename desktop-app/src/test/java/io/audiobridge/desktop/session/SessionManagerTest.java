@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -996,6 +997,42 @@ class SessionManagerTest {
         close.join();
         rejectedRenderer.completeTermination();
         channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void abortRemovesSessionStopsComponentsAndObservesFailedClose() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = new SessionManager(factory(renderer));
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        AudioSession session = manager.open(boundary.channel());
+        IllegalStateException abortFailure = new IllegalStateException("event loop rejected work");
+        IllegalArgumentException closeFailure = new IllegalArgumentException("close failed");
+
+        manager.abort(boundary.channel().id(), abortFailure);
+        CompletableFuture<Void> shutdown = manager.closeAll();
+
+        assertAll(
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertEquals(0, manager.size()),
+                () -> assertEquals(1, renderer.stopCount()),
+                () -> assertEquals(1, boundary.closeCount()),
+                () -> assertFalse(shutdown.isDone())
+        );
+
+        renderer.completeTermination();
+        assertFalse(shutdown.isDone());
+        boundary.failClose(closeFailure);
+
+        CompletionException completion = assertThrows(
+                CompletionException.class,
+                shutdown::join
+        );
+        Throwable aggregate = completion.getCause();
+        assertTrue(
+                aggregate == closeFailure
+                        || List.of(aggregate.getSuppressed()).contains(closeFailure)
+        );
+        boundary.finishAndReleaseAll();
     }
 
     @Test

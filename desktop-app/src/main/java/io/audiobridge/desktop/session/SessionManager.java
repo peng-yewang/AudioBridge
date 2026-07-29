@@ -227,17 +227,47 @@ public final class SessionManager {
         if(managed == null) {
             return;
         }
-        Throwable failure = cause == null
-                ? new IllegalStateException("Unknown channel pipeline failure")
-                : cause;
+        failSession(managed.session(), normalizeChannelFailure(cause));
+    }
+
+    public boolean abort(ChannelId channelId, Throwable cause) {
+        if(channelId == null) {
+            return false;
+        }
+        ManagedSession managed = sessions.get(channelId);
+        if(managed == null) {
+            return false;
+        }
+        Throwable failure = normalizeChannelFailure(cause);
+        trackShutdown(managed);
+        if(!sessions.remove(channelId, managed) || !managed.beginShutdown()) {
+            return false;
+        }
+        managed.recordFailure(failure, FailurePriority.ABORT);
+        try {
+            failSession(managed.session(), failure);
+        } catch(Throwable stateFailure) {
+            managed.recordFailure(stateFailure, FailurePriority.COMPONENT_STOP);
+        }
+        closeClaimedSession(managed);
+        return true;
+    }
+
+    private static void failSession(AudioSession session, Throwable failure) {
         String reason = failure.getMessage() == null
                 ? failure.getClass().getSimpleName()
                 : failure.getMessage();
         if(failure instanceof CorruptedFrameException || failure instanceof SessionException) {
-            managed.session().onProtocolError(reason);
+            session.onProtocolError(reason);
         } else {
-            managed.session().onPipelineError(reason, failure);
+            session.onPipelineError(reason, failure);
         }
+    }
+
+    private static Throwable normalizeChannelFailure(Throwable cause) {
+        return cause == null
+                ? new IllegalStateException("Unknown channel pipeline failure")
+                : cause;
     }
 
     public Optional<AudioSession> find(ChannelId channelId) {
@@ -526,11 +556,12 @@ public final class SessionManager {
     }
 
     private enum FailurePriority {
-        RENDERER(0),
-        SCHEDULING(1),
-        COMPONENT_STOP(2),
-        CHANNEL_CLOSE(3),
-        RENDERER_TERMINATION(4);
+        ABORT(0),
+        RENDERER(1),
+        SCHEDULING(2),
+        COMPONENT_STOP(3),
+        CHANNEL_CLOSE(4),
+        RENDERER_TERMINATION(5);
 
         private final int rank;
 

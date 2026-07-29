@@ -17,6 +17,7 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
     private final RenderWaitStrategy waitStrategy;
     private final JitterSource jitterSource;
     private final Consumer<Throwable> failureListener;
+    private final RenderThreadStarter threadStarter;
     private final BooleanSupplier stopSignal = () -> this.stopRequested;
     private final long periodNanos;
     private final int periodFrames;
@@ -60,12 +61,33 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
                 config,
                 output,
                 jitterSource,
+                failureListener,
+                Thread::start
+        );
+    }
+
+    public SimulatedAudioRenderer(
+            String sessionId,
+            AudioPipeline pipeline,
+            RendererConfig config,
+            PcmOutput output,
+            JitterSource jitterSource,
+            Consumer<Throwable> failureListener,
+            RenderThreadStarter threadStarter
+    ) {
+        this(
+                sessionId,
+                pipeline,
+                config,
+                output,
+                jitterSource,
                 System::nanoTime,
                 new ParkingRenderWaitStrategy(
                         Objects.requireNonNull(config, "Renderer config must not be null")
                                 .maxParkSliceNanos()
                 ),
-                failureListener
+                failureListener,
+                threadStarter
         );
     }
 
@@ -78,6 +100,30 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
             RendererClock clock,
             RenderWaitStrategy waitStrategy,
             Consumer<Throwable> failureListener
+    ) {
+        this(
+                sessionId,
+                pipeline,
+                config,
+                output,
+                jitterSource,
+                clock,
+                waitStrategy,
+                failureListener,
+                Thread::start
+        );
+    }
+
+    SimulatedAudioRenderer(
+            String sessionId,
+            AudioPipeline pipeline,
+            RendererConfig config,
+            PcmOutput output,
+            JitterSource jitterSource,
+            RendererClock clock,
+            RenderWaitStrategy waitStrategy,
+            Consumer<Throwable> failureListener,
+            RenderThreadStarter threadStarter
     ) {
         String checkedSessionId = Objects.requireNonNull(
                 sessionId,
@@ -106,6 +152,10 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
                 failureListener,
                 "Failure listener must not be null"
         );
+        this.threadStarter = Objects.requireNonNull(
+                threadStarter,
+                "Render thread starter must not be null"
+        );
         periodNanos = Math.multiplyExact(
                 (long) checkedConfig.periodFrames(),
                 NANOS_PER_SECOND
@@ -120,7 +170,6 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
 
     @Override
     public CompletableFuture<Void> start() {
-        Throwable failure = null;
         synchronized(lifecycleMonitor) {
             if(renderCycle.state() != RendererState.NEW || renderThread != null) {
                 return start;
@@ -131,10 +180,9 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
             renderThread = thread;
             threadAlive = true;
             try {
-                thread.start();
+                threadStarter.start(thread);
                 start.complete(null);
             } catch(RuntimeException | Error startFailure) {
-                failure = startFailure;
                 renderThread = null;
                 threadAlive = false;
                 stopRequested = true;
@@ -143,9 +191,6 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
                 start.completeExceptionally(startFailure);
                 termination.complete(null);
             }
-        }
-        if(failure != null) {
-            reportFailure(failure);
         }
         return start;
     }
@@ -259,10 +304,18 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
                 threadAlive = false;
             }
             if(failure != null) {
-                reportFailure(failure);
+                reportRuntimeFailureAfterReadiness(failure);
             }
             termination.complete(null);
         }
+    }
+
+    private void reportRuntimeFailureAfterReadiness(Throwable failure) {
+        start.whenComplete((ignored, startupFailure) -> {
+            if(startupFailure == null) {
+                reportFailure(failure);
+            }
+        });
     }
 
     private void reportFailure(Throwable failure) {
