@@ -9,14 +9,12 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -72,7 +70,8 @@ class JnaWasapiStreamIntegrationTest {
         ));
 
         TrackingWasapiStreamFactory streams = new TrackingWasapiStreamFactory(
-                new JnaWasapiStreamFactory()
+                new JnaWasapiStreamFactory(),
+                tone
         );
         String sessionId = "native-tone-" + UUID.randomUUID();
         AtomicReference<Throwable> runtimeFailure = new AtomicReference<>();
@@ -94,21 +93,22 @@ class JnaWasapiStreamIntegrationTest {
             RendererMetrics metrics = renderer.metrics();
             System.out.printf(
                     "WASAPI tone: periodFrames=%d, bufferFrames=%d, renderCycles=%d, "
-                            + "readPcmBytes=%d, nativeRealPcmBytes=%d, writeCycles=%d%n",
+                            + "readPcmBytes=%d, confirmedToneBytes=%d, delegatedWriteCycles=%d%n",
                     metrics.enginePeriodFrames(),
                     metrics.endpointBufferFrames(),
                     metrics.renderCycleCount(),
                     metrics.readPcmBytes(),
-                    streams.realPcmBytes(),
-                    streams.writeCycles()
+                    streams.confirmedToneBytes(),
+                    streams.delegatedWriteCycles()
             );
             assertAll(
                     () -> assertTrue(metrics.enginePeriodFrames() > 0),
                     () -> assertTrue(metrics.endpointBufferFrames() > 0),
                     () -> assertTrue(metrics.renderCycleCount() > 0),
                     () -> assertTrue(metrics.readPcmBytes() > 0),
-                    () -> assertTrue(streams.realPcmBytes() > 0),
-                    () -> assertTrue(streams.writeCycles() > 0),
+                    () -> assertEquals(tone.length, streams.confirmedToneBytes()),
+                    () -> assertTrue(streams.confirmedNonZeroToneByte()),
+                    () -> assertTrue(streams.delegatedWriteCycles() > 0),
                     () -> assertTrue(streams.reusedOneScratchArray()),
                     () -> assertNull(runtimeFailure.get()),
                     () -> assertNull(metrics.failureReason()),
@@ -207,110 +207,6 @@ class JnaWasapiStreamIntegrationTest {
     private static boolean threadAlive(String name) {
         return Thread.getAllStackTraces().keySet().stream()
                 .anyMatch(thread -> thread.isAlive() && thread.getName().equals(name));
-    }
-
-    private static final class TrackingWasapiStreamFactory implements WasapiStreamFactory {
-        private final WasapiStreamFactory delegate;
-        private final AtomicReference<byte[]> scratch = new AtomicReference<>();
-        private final AtomicLong realPcmBytes = new AtomicLong();
-        private final AtomicLong writeCycles = new AtomicLong();
-        private volatile boolean oneScratchArray = true;
-        private volatile Thread ownerThread;
-
-        private TrackingWasapiStreamFactory(WasapiStreamFactory delegate) {
-            this.delegate = Objects.requireNonNull(delegate);
-        }
-
-        @Override
-        public WasapiStream open(PcmAudioFormat format, WasapiRendererConfig config) {
-            ownerThread = Thread.currentThread();
-            return new TrackingWasapiStream(delegate.open(format, config));
-        }
-
-        private void awaitOwnerExit() throws InterruptedException {
-            Thread owner = ownerThread;
-            if(owner != null && owner != Thread.currentThread()) {
-                owner.join(TimeUnit.SECONDS.toMillis(10));
-                assertFalse(owner.isAlive(), "WASAPI renderer thread survived bounded join");
-            }
-        }
-
-        private long realPcmBytes() {
-            return realPcmBytes.get();
-        }
-
-        private long writeCycles() {
-            return writeCycles.get();
-        }
-
-        private boolean reusedOneScratchArray() {
-            return scratch.get() != null && oneScratchArray;
-        }
-
-        private final class TrackingWasapiStream implements WasapiStream {
-            private final WasapiStream delegateStream;
-
-            private TrackingWasapiStream(WasapiStream delegateStream) {
-                this.delegateStream = Objects.requireNonNull(delegateStream);
-            }
-
-            @Override
-            public WasapiStreamInfo info() {
-                return delegateStream.info();
-            }
-
-            @Override
-            public void primeSilence() {
-                delegateStream.primeSilence();
-            }
-
-            @Override
-            public void start() {
-                delegateStream.start();
-            }
-
-            @Override
-            public WasapiWaitResult awaitEvent() {
-                return delegateStream.awaitEvent();
-            }
-
-            @Override
-            public int writableFrames() {
-                return delegateStream.writableFrames();
-            }
-
-            @Override
-            public void write(byte[] pcm, int offset, int frames, boolean entirelySilent) {
-                byte[] first = scratch.get();
-                if(first == null) {
-                    scratch.compareAndSet(null, pcm);
-                    first = scratch.get();
-                }
-                if(first != pcm) {
-                    oneScratchArray = false;
-                }
-                writeCycles.incrementAndGet();
-                if(!entirelySilent) {
-                    realPcmBytes.addAndGet(Math.multiplyExact(frames, 4));
-                }
-                delegateStream.write(pcm, offset, frames, entirelySilent);
-            }
-
-            @Override
-            public void stop() {
-                delegateStream.stop();
-            }
-
-            @Override
-            public void signalStop() {
-                delegateStream.signalStop();
-            }
-
-            @Override
-            public void close() {
-                delegateStream.close();
-            }
-        }
     }
 
 }
