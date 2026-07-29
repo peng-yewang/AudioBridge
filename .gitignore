@@ -12,6 +12,7 @@
 
 # Package Files #
 *.jar
+!gradle/wrapper/gradle-wrapper.jar
 *.war
 *.nar
 *.ear
@@ -29,3 +30,4 @@ build/
 .idea/
 *.iml
 .DS_Store
+.worktrees/

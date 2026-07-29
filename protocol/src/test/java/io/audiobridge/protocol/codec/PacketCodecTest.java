@@ -1,14 +1,18 @@
 package io.audiobridge.protocol.codec;
 
 import io.audiobridge.protocol.Packet;
+import io.audiobridge.protocol.PacketHeader;
 import io.audiobridge.protocol.PacketType;
 import io.audiobridge.protocol.message.AudioPacket;
 import io.audiobridge.protocol.message.ControlPacket;
 import io.audiobridge.protocol.message.HandshakePacket;
+import io.audiobridge.protocol.message.HandshakeResponsePacket;
+import io.audiobridge.protocol.message.HandshakeResponseStatus;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.codec.EncoderException;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -17,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class PacketCodecTest {
 
@@ -72,6 +77,74 @@ class PacketCodecTest {
     }
 
     @Test
+    void roundTripsEveryHandshakeResponseStatusWithFixedPayload() {
+        for(HandshakeResponseStatus status : HandshakeResponseStatus.values()) {
+            HandshakeResponsePacket decoded = assertInstanceOf(
+                    HandshakeResponsePacket.class,
+                    roundTrip(new HandshakeResponsePacket(
+                            21L, 22L, 11L, status, 48_000, (byte) 2, (byte) 16
+                    ))
+            );
+
+            assertHeader(decoded, PacketType.HANDSHAKE_RESPONSE, 21L, 22L, 15);
+            assertEquals(11L, decoded.requestSequence());
+            assertEquals(status, decoded.status());
+            assertEquals(48_000, decoded.serverSampleRate());
+            assertEquals((byte) 2, decoded.serverChannels());
+            assertEquals((byte) 16, decoded.serverBitDepth());
+        }
+    }
+
+    @Test
+    void handshakeResponseEncodingWritesExactlyThirtyNineBytes() {
+        ByteBuf encoded = encode(new HandshakeResponsePacket(
+                1L, 2L, 3L, HandshakeResponseStatus.ACCEPTED,
+                48_000, (byte) 2, (byte) 16
+        ));
+        try {
+            assertEquals(39, encoded.readableBytes());
+            assertEquals(15, encoded.getInt(20));
+        } finally {
+            encoded.release();
+        }
+    }
+
+    @Test
+    void rejectsHandshakeResponseWithNonCanonicalAudioFormat() {
+        assertThrows(IllegalArgumentException.class, () -> new HandshakeResponsePacket(
+                1L, 2L, 3L, HandshakeResponseStatus.ACCEPTED,
+                44_100, (byte) 2, (byte) 16
+        ));
+        assertThrows(IllegalArgumentException.class, () -> new HandshakeResponsePacket(
+                1L, 2L, 3L, HandshakeResponseStatus.ACCEPTED,
+                48_000, (byte) 1, (byte) 16
+        ));
+        assertThrows(IllegalArgumentException.class, () -> new HandshakeResponsePacket(
+                1L, 2L, 3L, HandshakeResponseStatus.ACCEPTED,
+                48_000, (byte) 2, (byte) 24
+        ));
+    }
+
+    @Test
+    void rejectsHandshakeResponseWhoseDeclaredLengthDoesNotMatchEncoding() {
+        HandshakeResponsePacket packet = new HandshakeResponsePacket(
+                1L, 2L, 3L, HandshakeResponseStatus.ACCEPTED,
+                48_000, (byte) 2, (byte) 16
+        ) {
+            @Override
+            public PacketHeader header() {
+                return new PacketHeader(PacketType.HANDSHAKE_RESPONSE, 1L, 2L, 14);
+            }
+        };
+        EmbeddedChannel encoder = new EmbeddedChannel(new PacketEncoder());
+        try {
+            assertThrows(EncoderException.class, () -> encoder.writeOutbound(packet));
+        } finally {
+            encoder.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     void roundTripsHeartbeatPacket() {
         HeartbeatPacket decoded = assertInstanceOf(
                 HeartbeatPacket.class,
@@ -117,6 +190,32 @@ class PacketCodecTest {
     }
 
     @Test
+    void waitsForTheRestOfAHalfHandshakeResponseWithoutConsumingTheHeader() {
+        ByteBuf encoded = encode(new HandshakeResponsePacket(
+                101L, 202L, 303L, HandshakeResponseStatus.INVALID_STATE,
+                48_000, (byte) 2, (byte) 16
+        ));
+        ByteBuf firstHalf = encoded.readRetainedSlice(30);
+        ByteBuf secondHalf = encoded.readRetainedSlice(encoded.readableBytes());
+        encoded.release();
+        EmbeddedChannel decoder = new EmbeddedChannel(new PacketDecoder());
+
+        try {
+            assertFalse(decoder.writeInbound(firstHalf));
+            assertNull(decoder.readInbound());
+            assertTrue(decoder.writeInbound(secondHalf));
+            HandshakeResponsePacket decoded = assertInstanceOf(
+                    HandshakeResponsePacket.class, decoder.readInbound()
+            );
+            assertEquals(101L, decoded.header().sequence());
+            assertEquals(303L, decoded.requestSequence());
+            assertEquals(HandshakeResponseStatus.INVALID_STATE, decoded.status());
+        } finally {
+            decoder.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     void decodesTwoPacketsDeliveredAsOneStickyTcpRead() {
         ByteBuf heartbeat = encode(new HeartbeatPacket(1L, 2L));
         ByteBuf control = encode(new ControlPacket(
@@ -131,6 +230,31 @@ class PacketCodecTest {
             ControlPacket second = assertInstanceOf(ControlPacket.class, decoder.readInbound());
             assertEquals(1L, first.header().sequence());
             assertEquals(ControlPacket.ControlCommand.PAUSE, second.command());
+            assertNull(decoder.readInbound());
+        } finally {
+            decoder.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void decodesHandshakeResponseThenHeartbeatDeliveredAsOneStickyTcpRead() {
+        ByteBuf response = encode(new HandshakeResponsePacket(
+                31L, 32L, 33L, HandshakeResponseStatus.SERVER_ERROR,
+                48_000, (byte) 2, (byte) 16
+        ));
+        ByteBuf heartbeat = encode(new HeartbeatPacket(41L, 42L));
+        ByteBuf combined = Unpooled.wrappedBuffer(response, heartbeat);
+        EmbeddedChannel decoder = new EmbeddedChannel(new PacketDecoder());
+
+        try {
+            assertTrue(decoder.writeInbound(combined));
+            HandshakeResponsePacket first = assertInstanceOf(
+                    HandshakeResponsePacket.class, decoder.readInbound()
+            );
+            HeartbeatPacket second = assertInstanceOf(HeartbeatPacket.class, decoder.readInbound());
+            assertEquals(31L, first.header().sequence());
+            assertEquals(33L, first.requestSequence());
+            assertEquals(41L, second.header().sequence());
             assertNull(decoder.readInbound());
         } finally {
             decoder.finishAndReleaseAll();

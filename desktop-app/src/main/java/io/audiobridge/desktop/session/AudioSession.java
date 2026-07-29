@@ -3,10 +3,10 @@ package io.audiobridge.desktop.session;
 import io.audiobridge.desktop.audio.PcmAudioFormat;
 import io.audiobridge.desktop.audio.pipeline.AudioPipeline;
 import io.audiobridge.desktop.audio.renderer.AudioRenderer;
-import io.audiobridge.protocol.PacketHeader;
 import io.audiobridge.protocol.message.AudioPacket;
 import io.audiobridge.protocol.message.ControlPacket;
 import io.audiobridge.protocol.message.HandshakePacket;
+import io.audiobridge.protocol.message.HandshakeResponseStatus;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 
 import java.util.Objects;
@@ -65,29 +65,42 @@ public final class AudioSession {
         return pipeline;
     }
 
-    public void onHandshake(HandshakePacket packet) {
+    public HandshakeDecision onHandshake(HandshakePacket packet) {
         Objects.requireNonNull(packet, "Handshake packet must not be null");
         handshakePacketCount.incrementAndGet();
         touch();
+        long requestSequence = packet.header().sequence();
         if(state != SessionState.CONNECTED) {
-            throw rejectProtocol("Duplicate handshake in state " + state);
+            failProtocol("Duplicate handshake in state " + state);
+            return new HandshakeDecision(
+                    requestSequence,
+                    HandshakeResponseStatus.INVALID_STATE
+            );
         }
 
         transition(SessionEvent.HANDSHAKE_RECEIVED);
-        validateHandshake(packet);
+        String formatFailure = handshakeFormatFailure(packet);
+        if(formatFailure != null) {
+            failProtocol(formatFailure);
+            return new HandshakeDecision(
+                    requestSequence,
+                    HandshakeResponseStatus.UNSUPPORTED_AUDIO_FORMAT
+            );
+        }
         try {
             pipeline.start();
         } catch(RuntimeException e) {
             failPipeline("Failed to start audio pipeline", e);
-            throw new SessionException("Failed to start audio pipeline", e);
+            return new HandshakeDecision(requestSequence, HandshakeResponseStatus.SERVER_ERROR);
         }
         try {
             renderer.start();
         } catch(RuntimeException e) {
             failPipeline("Failed to start audio renderer", e);
-            throw new SessionException("Failed to start audio renderer", e);
+            return new HandshakeDecision(requestSequence, HandshakeResponseStatus.SERVER_ERROR);
         }
         transition(SessionEvent.HANDSHAKE_ACCEPTED);
+        return new HandshakeDecision(requestSequence, HandshakeResponseStatus.ACCEPTED);
     }
 
     public void onAudio(AudioPacket packet) {
@@ -190,23 +203,19 @@ public final class AudioSession {
         return renderer.termination();
     }
 
-    private void validateHandshake(HandshakePacket packet) {
-        if(packet.header().version() != PacketHeader.VERSION) {
-            throw rejectProtocol(
-                    "Unsupported protocol version: " + Byte.toUnsignedInt(packet.header().version())
-            );
-        }
+    private String handshakeFormatFailure(HandshakePacket packet) {
         if(packet.sampleRate() != PcmAudioFormat.DESKTOP_PCM.sampleRate()) {
-            throw rejectProtocol("Unsupported sample rate: " + packet.sampleRate());
+            return "Unsupported sample rate: " + packet.sampleRate();
         }
         int channels = Byte.toUnsignedInt(packet.channels());
         if(channels != PcmAudioFormat.DESKTOP_PCM.channels()) {
-            throw rejectProtocol("Unsupported channel count: " + channels);
+            return "Unsupported channel count: " + channels;
         }
         int bitDepth = Byte.toUnsignedInt(packet.bitDepth());
         if(bitDepth != PcmAudioFormat.DESKTOP_PCM.bitDepth()) {
-            throw rejectProtocol("Unsupported bit depth: " + bitDepth);
+            return "Unsupported bit depth: " + bitDepth;
         }
+        return null;
     }
 
     private SessionException rejectProtocol(String reason) {

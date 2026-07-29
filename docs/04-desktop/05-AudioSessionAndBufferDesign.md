@@ -7,15 +7,15 @@
 
 ## 1. Scope
 
-This phase adds the Desktop session state machine and the bounded PCM receive
-pipeline. It does not add JavaFX, JNA, WASAPI, Android, UDP discovery, a jitter
-buffer, or a new wire-protocol message.
+This phase adds the Desktop session state machine, bounded PCM receive pipeline,
+and the Desktop-to-Android `HANDSHAKE_RESPONSE` message. It does not add JavaFX,
+JNA, WASAPI, Android capture, UDP discovery, or a jitter buffer.
 
 The network layer routes decoded packets only. It never performs audio-device
 operations, and the future audio renderer consumes PCM through the bounded
 ring buffer rather than through Netty.
 
-## 2. Temporary handshake contract
+## 2. Implemented handshake contract
 
 `HANDSHAKE` remains an Android-to-Desktop request with the existing six-byte
 payload:
@@ -38,17 +38,21 @@ The Desktop validates the common header protocol version and accepts only:
 Encoding, signedness, and byte order are fixed Wire v1 constraints. They are
 not new handshake fields in this phase.
 
-On acceptance, the Desktop starts the session pipeline and enters `READY`. On
-rejection, it records a specific reason, enters `FAILED`, releases the
-pipeline, and closes the channel. The first valid `AUDIO` packet changes
-`READY` to `STREAMING`; an `AUDIO` packet before a successful handshake is a
-protocol error.
+Every decoded version-1 handshake receives one Desktop-to-Android
+`HANDSHAKE_RESPONSE (0x07)`: 15 payload bytes and a 39-byte complete frame.
+Its fields are request sequence (8 bytes), status (1 byte), `48000` sample rate
+(4 bytes), 2 channels (1 byte), and 16-bit depth (1 byte). Statuses are
+`0x00` ACCEPTED, `0x01` UNSUPPORTED_AUDIO_FORMAT, `0x02` INVALID_STATE, and
+`0x03` SERVER_ERROR.
 
-This no-response handshake is temporary for Desktop Audio Core. AudioBridge
-Protocol v1 is not frozen. Before Android implementation begins, the protocol
-must define either a distinct `HandshakeResponse` or a general response
-message. A future implementation must not reuse or overload the existing
-six-byte handshake request payload as a response.
+On acceptance, the Desktop starts the session pipeline and renderer, enters
+`READY`, `writeAndFlush`es `ACCEPTED`, and keeps the channel open. Android must
+wait for `ACCEPTED` before AUDIO. On rejection, it records the reason, enters
+`FAILED`, stops components, flushes the response, and closes through the write
+future listener. The first valid AUDIO changes `READY` to `STREAMING`; AUDIO
+before successful acceptance is a protocol error. Malformed or unknown-version
+frames are rejected by the decoder, close with no response, and never become a
+session decision.
 
 ## 3. Session ownership and state machine
 
@@ -193,6 +197,7 @@ lifecycle events on the Channel EventLoop.
 | Input | Destination |
 |---|---|
 | `HANDSHAKE` | Current `AudioSession` |
+| `HANDSHAKE_RESPONSE` | Rejected from client direction; protocol failure |
 | `AUDIO` | Current `AudioSession`, then its `AudioPipeline` |
 | `HEARTBEAT` | Session activity tracking |
 | `CONTROL` | Session state validation and unsupported-control policy |
@@ -200,7 +205,9 @@ lifecycle events on the Channel EventLoop.
 | `exceptionCaught` | Mark the session failed, clean it up, close the channel |
 
 The Netty EventLoop performs no blocking I/O, hot-path lock waits, renderer
-calls, or audio-device access. Normal ring-buffer and pipeline accepts use
+calls, `PcmOutput` calls, or audio-device access. `AudioChannelHandler` owns
+only routing, response serialization inputs, and Channel future listeners; it
+never waits or joins. Normal ring-buffer and pipeline accepts use
 `tryLock`; lifecycle cleanup is idempotent. `SessionManager.closeAll` enqueues
 state transitions on each owning Channel EventLoop and returns a non-blocking
 aggregate future. Only the application shutdown boundary waits for that future
@@ -218,5 +225,5 @@ It permits frames explicitly lost to overflow or contention but rejects
 misalignment, partial frames, torn frame patterns, deadlock, or data corruption.
 A finite timeout prevents a failed concurrency test from hanging the build.
 
-No protocol message is changed in this phase, so the existing protocol codec
-round-trip suite remains the compatibility gate.
+The protocol codec round-trip suite, including canonical handshake-response
+golden vectors, remains the compatibility gate for this phase.

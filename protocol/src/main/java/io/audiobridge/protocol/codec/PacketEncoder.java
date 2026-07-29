@@ -128,6 +128,14 @@ public class PacketEncoder
                     handshake.bitDepth()
             );
 
+        } else if(packet instanceof HandshakeResponsePacket response){
+
+            out.writeLong(response.requestSequence());
+            out.writeByte(response.status().value());
+            out.writeInt(response.serverSampleRate());
+            out.writeByte(response.serverChannels());
+            out.writeByte(response.serverBitDepth());
+
 
         } else if(packet instanceof ControlPacket control){
 
@@ -160,6 +168,12 @@ public class PacketEncoder
         if(packet instanceof HandshakePacket){
 
             return 6;
+
+        }
+
+        if(packet instanceof HandshakeResponsePacket){
+
+            return 15;
 
         }
 

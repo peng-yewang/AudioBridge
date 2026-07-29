@@ -1,7 +1,7 @@
 # AudioBridge State Machine
 
 > Desktop Audio Core status: session state machine implemented
-> Last updated: 2026-07-28
+> Last updated: 2026-07-28 (handshake response audited)
 
 ## 1. State ownership
 
@@ -62,6 +62,12 @@ Implemented events include:
 Rules:
 
 - Only the first handshake in `CONNECTED` is legal.
+- A decoded version-1 handshake produces a typed decision. `ACCEPTED` transitions
+  to `READY` and is written as a `HANDSHAKE_RESPONSE`; unsupported format,
+  invalid state, and server error enter `FAILED`, stop components, write their
+  response, then close from the write future listener.
+- Malformed and unknown-version frames do not produce a decision or a response:
+  decoder failure closes the channel directly.
 - Audio before `READY`, a repeated handshake, incompatible format, and control
   in an illegal state are protocol errors.
 - The first valid audio packet changes `READY` to `STREAMING`.

@@ -7,6 +7,8 @@ import io.audiobridge.desktop.handler.AudioChannelHandler;
 import io.audiobridge.protocol.message.AudioPacket;
 import io.audiobridge.protocol.message.ControlPacket;
 import io.audiobridge.protocol.message.HandshakePacket;
+import io.audiobridge.protocol.message.HandshakeResponsePacket;
+import io.audiobridge.protocol.message.HandshakeResponseStatus;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 import io.netty.channel.Channel;
 import io.netty.channel.DefaultChannelPromise;
@@ -42,6 +44,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SessionManagerTest {
+
+    @Test
+    void noResponseHasNoHandshakeDecisionAndGuardsAccessor() {
+        SessionRouteResult result = SessionRouteResult.noResponse();
+
+        assertFalse(result.hasHandshakeDecision());
+        assertThrows(IllegalStateException.class, result::handshakeDecision);
+    }
 
     @Test
     void closeAllWaitsForInFlightOpenPublicationAndOwnsItsShutdown() throws Exception {
@@ -127,14 +137,23 @@ class SessionManagerTest {
 
         AudioSession session = manager.open(channel);
         assertSame(session, manager.find(channel.id()).orElseThrow());
-        manager.route(channel.id(), handshake());
-        manager.route(channel.id(), new HeartbeatPacket(2, 3));
-        manager.route(channel.id(), audio());
-        manager.route(channel.id(), new ControlPacket(
+        SessionRouteResult handshakeResult = manager.route(channel.id(), handshake());
+        HandshakeDecision decision = handshakeResult.handshakeDecision();
+        assertEquals(HandshakeResponseStatus.ACCEPTED, decision.status());
+
+        SessionRouteResult heartbeatResult = manager.route(
+                channel.id(),
+                new HeartbeatPacket(2, 3)
+        );
+        SessionRouteResult audioResult = manager.route(channel.id(), audio());
+        SessionRouteResult controlResult = manager.route(channel.id(), new ControlPacket(
                 4,
                 5,
                 ControlPacket.ControlCommand.START
         ));
+        assertSame(SessionRouteResult.noResponse(), heartbeatResult);
+        assertSame(SessionRouteResult.noResponse(), audioResult);
+        assertSame(SessionRouteResult.noResponse(), controlResult);
 
         assertEquals(SessionState.STREAMING, session.state());
         assertEquals(1, session.metrics().heartbeatPacketCount());
@@ -144,6 +163,38 @@ class SessionManagerTest {
         assertEquals(0, manager.size());
         renderer.completeTermination();
         channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void rejectsInboundHandshakeResponseAsProtocolDirectionError() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = new SessionManager(factory(renderer));
+        EmbeddedChannel channel = new EmbeddedChannel();
+        AudioSession session = manager.open(channel);
+
+        try {
+            SessionException error = assertThrows(
+                    SessionException.class,
+                    () -> manager.route(channel.id(), new HandshakeResponsePacket(
+                            1,
+                            2,
+                            3,
+                            HandshakeResponseStatus.ACCEPTED,
+                            48_000,
+                            (byte) 2,
+                            (byte) 16
+                    ))
+            );
+
+            assertTrue(error.getMessage().contains("direction"));
+            assertEquals(SessionState.FAILED, session.state());
+            assertEquals(1, session.metrics().protocolErrorCount());
+            assertFalse(session.pipeline().metrics().running());
+            assertTrue(renderer.stopCount() >= 1);
+        } finally {
+            renderer.completeTermination();
+            channel.finishAndReleaseAll();
+        }
     }
 
     @Test
