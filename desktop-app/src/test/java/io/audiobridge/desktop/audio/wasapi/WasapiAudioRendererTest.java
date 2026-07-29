@@ -13,17 +13,22 @@ import io.audiobridge.desktop.audio.wasapi.WasapiAudioRendererTestSupport.WriteC
 import io.audiobridge.protocol.message.AudioPacket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import static io.audiobridge.desktop.audio.wasapi.WasapiAudioRendererTestSupport.awaitGate;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -300,12 +305,72 @@ class WasapiAudioRendererTest {
         );
         stream.allowStart();
         awaitTerminationAndThreadExit(fixture);
+        CancellationException cancellation = assertThrows(
+                CancellationException.class,
+                readiness::join
+        );
         assertAll(
-                () -> assertTrue(readiness.isCompletedExceptionally()),
+                () -> assertEquals(0, cancellation.getSuppressed().length),
                 () -> assertEquals(1, stream.callCount(Call.STOP)),
                 () -> assertEquals(1, stream.callCount(Call.CLOSE)),
                 () -> assertTrue(fixture.reportedFailures().isEmpty()),
                 () -> assertEquals(RendererState.STOPPED, fixture.renderer().metrics().state())
+        );
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stopWinningCleanupFailureCases")
+    void stopWinningNativeStartKeepsCancellationPrimaryAcrossCleanupFailures(
+            String ignoredCaseName,
+            boolean stopFails,
+            boolean closeFails
+    ) throws Exception {
+        IllegalStateException stopFailure = new IllegalStateException("stop cleanup failed");
+        IllegalStateException closeFailure = new IllegalStateException("close cleanup failed");
+        FakeWasapiStream stream = new FakeWasapiStream(info(8, 2));
+        stream.blockBeforeStart();
+        if(stopFails) {
+            stream.failStopWith(stopFailure);
+        }
+        if(closeFails) {
+            stream.failCloseWith(closeFailure);
+        }
+        Fixture fixture = fixture(
+                "stop-wins-cleanup",
+                pipeline(32),
+                config(2, 2, true),
+                stream
+        );
+        CompletableFuture<Void> readiness = fixture.renderer().start();
+        stream.awaitStartEntered();
+
+        CompletableFuture<Void> termination = boundedStopCall(fixture.renderer());
+        stream.allowStart();
+        awaitTerminationAndThreadExit(fixture);
+        CancellationException cancellation = assertThrows(
+                CancellationException.class,
+                readiness::join
+        );
+        Throwable[] expectedSuppressed = stopFails && closeFails
+                ? new Throwable[]{stopFailure, closeFailure}
+                : stopFails ? new Throwable[]{stopFailure} : new Throwable[]{closeFailure};
+
+        assertAll(
+                () -> assertSame(termination, fixture.renderer().termination()),
+                () -> assertFalse(termination.isCompletedExceptionally()),
+                () -> assertArrayEquals(expectedSuppressed, cancellation.getSuppressed()),
+                () -> assertTrue(fixture.reportedFailures().isEmpty()),
+                () -> assertEquals(1, stream.callCount(Call.STOP)),
+                () -> assertEquals(1, stream.callCount(Call.CLOSE)),
+                () -> assertFalse(fixture.renderer().metrics().threadAlive())
+        );
+    }
+
+    private static Stream<Arguments> stopWinningCleanupFailureCases() {
+        return Stream.of(
+                Arguments.of("stop failure", true, false),
+                Arguments.of("close failure", false, true),
+                Arguments.of("stop then close failures", true, true)
         );
     }
 

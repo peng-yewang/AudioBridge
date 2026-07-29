@@ -244,6 +244,10 @@ public final class WasapiAudioRenderer implements AudioRenderer {
             failure = unexpectedFailure;
         } finally {
             unpublish(stream);
+            CancellationException cancelledStartup = !readinessSucceeded && failure == null
+                    ? startupCancellation()
+                    : null;
+            failure = cancelledStartup == null ? failure : cancelledStartup;
             failure = appendFailure(failure, recordedStopSignalFailure());
             if(stream != null) {
                 if(nativeStarted) {
@@ -251,7 +255,7 @@ public final class WasapiAudioRenderer implements AudioRenderer {
                 }
                 failure = runCleanup(failure, stream::close);
             }
-            finish(readinessSucceeded, failure);
+            finish(readinessSucceeded, cancelledStartup, failure);
         }
     }
 
@@ -321,8 +325,14 @@ public final class WasapiAudioRenderer implements AudioRenderer {
         }
     }
 
-    private void finish(boolean readinessSucceeded, Throwable failure) {
-        if(failure != null) {
+    private void finish(
+            boolean readinessSucceeded,
+            CancellationException cancelledStartup,
+            Throwable failure
+    ) {
+        boolean cleanCancellation = cancelledStartup != null
+                && cancelledStartup.getSuppressed().length == 0;
+        if(failure != null && !cleanCancellation) {
             filler.fail(failure);
         } else {
             filler.markStopping();
@@ -331,14 +341,14 @@ public final class WasapiAudioRenderer implements AudioRenderer {
 
         stoppedAtNanos = System.nanoTime();
 
-        if(failure != null) {
+        if(cancelledStartup != null) {
+            readiness.completeExceptionally(cancelledStartup);
+        } else if(failure != null) {
             if(readinessSucceeded) {
                 reportRuntimeFailure(failure);
             } else {
                 readiness.completeExceptionally(failure);
             }
-        } else if(!readinessSucceeded) {
-            readiness.completeExceptionally(startupCancellation());
         }
         termination.complete(null);
     }
