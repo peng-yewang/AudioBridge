@@ -19,6 +19,7 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
     private final Consumer<Throwable> failureListener;
     private final BooleanSupplier stopSignal = () -> this.stopRequested;
     private final long periodNanos;
+    private final int periodFrames;
     private final CompletableFuture<Void> termination = new CompletableFuture<>();
 
     private volatile boolean stopRequested;
@@ -108,6 +109,7 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
                 (long) checkedConfig.periodFrames(),
                 NANOS_PER_SECOND
         ) / checkedPipeline.format().sampleRate();
+        periodFrames = checkedConfig.periodFrames();
         if(periodNanos <= 0) {
             throw new IllegalArgumentException(
                     "Renderer period must be at least one nanosecond"
@@ -165,8 +167,11 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
             state = RendererState.STOPPING;
         }
         return new RendererMetrics(
+                RendererBackend.SIMULATED,
                 state,
                 threadAlive,
+                periodFrames,
+                periodFrames,
                 renderCycle.renderCycleCount(),
                 renderCycle.prebufferCycleCount(),
                 renderCycle.requestedPcmBytes(),

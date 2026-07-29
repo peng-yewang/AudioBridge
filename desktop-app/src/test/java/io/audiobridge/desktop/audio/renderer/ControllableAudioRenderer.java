@@ -55,8 +55,11 @@ public final class ControllableAudioRenderer implements AudioRenderer {
                 ? RendererState.STOPPED
                 : startCount.get() == 0 ? RendererState.NEW : RendererState.RUNNING;
         return new RendererMetrics(
+                RendererBackend.SIMULATED,
                 state,
                 false,
+                0,
+                0,
                 0,
                 0,
                 0,

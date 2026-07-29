@@ -13,8 +13,11 @@ class RendererBenchmarkReportTest {
     @Test
     void formatsExplicitMetricAndJvmSamplesWithStableLabels() {
         RendererMetrics rendererMetrics = new RendererMetrics(
+                RendererBackend.SIMULATED,
                 RendererState.STOPPED,
                 false,
+                480,
+                480,
                 7,
                 2,
                 5_000,
