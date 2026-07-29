@@ -92,21 +92,41 @@ class WasapiBindingContractTest {
     }
 
     @Test
-    void rejectsInvalidConfigAndCheckedFrameByteOverflow() {
-        WasapiRendererConfig overflow =
-                new WasapiRendererConfig(1_073_741_824, 1_073_741_824, true);
-
+    void rejectsInvalidConfig() {
         assertAll(
                 () -> assertThrows(IllegalArgumentException.class,
                         () -> new WasapiRendererConfig(0, 480, true)),
                 () -> assertThrows(IllegalArgumentException.class,
                         () -> new WasapiRendererConfig(480, 0, true)),
                 () -> assertThrows(IllegalArgumentException.class,
-                        () -> new WasapiRendererConfig(480, 479, true)),
-                () -> assertThrows(ArithmeticException.class,
-                        () -> overflow.targetPeriodBytes(PcmAudioFormat.DESKTOP_PCM)),
-                () -> assertThrows(ArithmeticException.class,
-                        () -> overflow.prebufferBytes(PcmAudioFormat.DESKTOP_PCM))
+                        () -> new WasapiRendererConfig(480, 479, true))
+        );
+    }
+
+    @Test
+    void rejectsDesktopFrameByteOverflowAtConstructionAndAcceptsLargestSafeValue() {
+        int largestSafeFrames = 536_870_911;
+        WasapiRendererConfig largestSafe =
+                new WasapiRendererConfig(largestSafeFrames, largestSafeFrames, true);
+
+        IllegalArgumentException targetOverflow = assertThrows(
+                IllegalArgumentException.class,
+                () -> new WasapiRendererConfig(largestSafeFrames + 1, largestSafeFrames + 1, true)
+        );
+        IllegalArgumentException prebufferOverflow = assertThrows(
+                IllegalArgumentException.class,
+                () -> new WasapiRendererConfig(largestSafeFrames, largestSafeFrames + 1, true)
+        );
+
+        assertAll(
+                () -> assertEquals(2_147_483_644,
+                        largestSafe.targetPeriodBytes(PcmAudioFormat.DESKTOP_PCM)),
+                () -> assertEquals(2_147_483_644,
+                        largestSafe.prebufferBytes(PcmAudioFormat.DESKTOP_PCM)),
+                () -> assertTrue(targetOverflow.getMessage().startsWith("Target period ")),
+                () -> assertTrue(targetOverflow.getCause() instanceof ArithmeticException),
+                () -> assertTrue(prebufferOverflow.getMessage().startsWith("Prebuffer ")),
+                () -> assertTrue(prebufferOverflow.getCause() instanceof ArithmeticException)
         );
     }
 

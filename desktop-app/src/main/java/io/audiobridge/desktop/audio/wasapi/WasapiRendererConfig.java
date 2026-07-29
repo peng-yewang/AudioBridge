@@ -20,6 +20,8 @@ public record WasapiRendererConfig(
                     "Prebuffer frames must be positive: " + prebufferFrames
             );
         }
+        requireDesktopByteCount("Target period", targetPeriodFrames);
+        requireDesktopByteCount("Prebuffer", prebufferFrames);
         if(prebufferFrames < targetPeriodFrames) {
             throw new IllegalArgumentException(
                     "Prebuffer frames must be at least one target period: " + prebufferFrames
@@ -39,5 +41,16 @@ public record WasapiRendererConfig(
     public int prebufferBytes(PcmAudioFormat format) {
         PcmAudioFormat checkedFormat = Objects.requireNonNull(format, "PCM format must not be null");
         return Math.multiplyExact(prebufferFrames, checkedFormat.frameSizeBytes());
+    }
+
+    private static void requireDesktopByteCount(String name, int frames) {
+        try {
+            Math.multiplyExact(frames, PcmAudioFormat.DESKTOP_PCM.frameSizeBytes());
+        } catch(ArithmeticException exception) {
+            throw new IllegalArgumentException(
+                    name + " byte count exceeds integer range: " + frames + " frames",
+                    exception
+            );
+        }
     }
 }
