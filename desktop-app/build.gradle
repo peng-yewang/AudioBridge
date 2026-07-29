@@ -29,9 +29,24 @@ application {
 test {
 
     useJUnitPlatform {
-        excludeTags "extended"
+        excludeTags "extended", "windowsNative"
     }
 
+}
+
+tasks.register("wasapiIntegrationTest", Test) {
+    group = "verification"
+    description = "Runs the opt-in Windows WASAPI native integration test."
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    maxParallelForks = 1
+    forkEvery = 0
+    useJUnitPlatform {
+        includeTags "windowsNative"
+    }
+    testLogging {
+        showStandardStreams = true
+    }
 }
 
 tasks.register("desktopExtendedTest", Test) {
