@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -100,26 +101,35 @@ class SimulatedAudioRendererLifecycleTest {
     }
 
     @Test
-    void stopBeforeStartCompletesTheSharedFutureAndMovesDirectlyToStopped() {
+    void stopBeforeStartCancelsSharedReadinessAndMovesDirectlyToStopped() {
+        List<Throwable> reportedFailures = new CopyOnWriteArrayList<>();
         SimulatedAudioRenderer renderer = renderer(
                 "never-started",
                 new ManualClock(7L),
                 new ControlledWaitStrategy(),
                 JitterSource.none(),
                 new DiscardingPcmOutput(),
-                ignored -> {}
+                reportedFailures::add
         );
 
         CompletableFuture<Void> termination = renderer.termination();
         CompletableFuture<Void> stopped = renderer.stop();
+        CompletableFuture<Void> readiness = renderer.start();
 
         assertAll(
                 () -> assertSame(termination, stopped),
                 () -> assertSame(stopped, renderer.stop()),
+                () -> assertSame(readiness, renderer.start()),
                 () -> assertTrue(stopped.isDone()),
                 () -> assertFalse(stopped.isCompletedExceptionally()),
+                () -> assertTrue(readiness.isDone()),
+                () -> assertThrows(
+                        CancellationException.class,
+                        () -> readiness.get(1, TimeUnit.SECONDS)
+                ),
                 () -> assertEquals(RendererState.STOPPED, renderer.metrics().state()),
-                () -> assertFalse(renderer.metrics().threadAlive())
+                () -> assertFalse(renderer.metrics().threadAlive()),
+                () -> assertTrue(reportedFailures.isEmpty())
         );
     }
 

@@ -2,7 +2,7 @@
 
 > Runtime: Java 21
 > Desktop WASAPI Renderer status: implemented
-> Last updated: 2026-07-29
+> Last updated: 2026-07-30
 
 ## 1. Application and network classes
 
@@ -54,6 +54,12 @@ and stable rebuffering. It does not own scheduling or native resources.
 `SimulatedAudioRenderer` owns `audiobridge-render-*` and uses
 `RendererConfig.stableDefault()` at 480 frames/10 ms. It writes to `PcmOutput`;
 `DiscardingPcmOutput` is a simulation-only sink.
+
+Its monotonic schedule uses absolute deadlines. An on-time cycle advances by
+exactly one period; a wake-up at least one full period late records one miss and
+reanchors to `now + period`, with no burst catch-up reads. Injected jitter
+changes only the wait deadline, never period bytes. Parking is sliced by the
+configured maximum so every slice rechecks stop and interrupt state.
 
 ## 4. WASAPI renderer classes
 

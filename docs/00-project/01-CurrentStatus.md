@@ -1,9 +1,9 @@
 # AudioBridge 当前状态
 
-> 更新日期：2026-07-29
+> 更新日期：2026-07-30
 > 当前分支：`feature/wasapi-output`
 > M8 基线：提交 `4fc1ac7d77b77bab0db78d7eacfcfc111eb16189`
-> 本轮验证 HEAD（文档提交前）：`9a8c5285191486bec2bec88299e7747c5bd938c6`
+> final-fix 起点：提交 `5bdf47e407ab5422959cdd3c2f61bb8fa9b2e652`
 > 当前阶段：M8 Windows WASAPI Output 实现、生产接线、文档同步与 fresh 验证
 
 ## 当前可运行状态
@@ -28,8 +28,13 @@ controllable 或 simulated renderer；低层 `SessionManager()` 默认仍是
 - 唯一格式为 PCM 48000 Hz、双声道、signed 16-bit little-endian；无转换或
   resampler。
 - renderer thread 独占 COM apartment、enumerator/device/audio client/render
-  client、render/stop events、endpoint-sized scratch buffer 与 MMCSS `Audio`
+  client、render/stop events、唯一 endpoint-sized renderer fill array 与 MMCSS `Audio`
   registration；其他线程只能 signal stop event。
+- `JnaWasapiStream` 不再保留第二个 PCM scratch array；open 阶段缓存 COM/Kernel32
+  function、完整参数容器、raw by-reference storage pointer、可复用返回 pointer view 与
+  合法 frame 的 boxed argument。
+- endpoint buffer 超过 48000 frames/一秒时 startup 明确失败，以限制 eager frame cache；
+  `GetService` 成功后若 wrapper/cache 构造失败，会显式 release 新获得的 interface。
 - acquisition 依次为 COM、events、enumerator、default endpoint、
   `IAudioClient3`、`IAudioRenderClient`、MMCSS；关闭先 stop 已启动 client，再按
   MMCSS、render client、audio client、endpoint、enumerator、stop event、render
@@ -56,7 +61,41 @@ join、metrics 和 JVM named-thread enumeration 检查 `audiobridge-wasapi-*`；
 对应检查 `audiobridge-render-*`。unit/native evidence 支持本实现拥有的 COM/interface/
 handle 清理路径，但不构成 OS-wide leak proof。
 
-## 2026-07-29 fresh 验证
+## 2026-07-30 final-fix 验证
+
+本轮在 Windows PowerShell 中实际执行：
+
+| Command | Result |
+|---|---|
+| focused lifecycle/binding/allocation tests（含 `WasapiRenderAllocationTest`、`WasapiAudioRendererTest`、`SimulatedAudioRendererLifecycleTest`） | PASS，exit 0 |
+| `.\gradlew.bat clean build --rerun-tasks` | PASS，exit 0，`BUILD SUCCESSFUL` |
+| `.\gradlew.bat :protocol:test --rerun-tasks` | PASS，exit 0 |
+| `.\gradlew.bat :desktop-app:test --rerun-tasks` | PASS，exit 0 |
+| `.\gradlew.bat :desktop-app:wasapiIntegrationTest --rerun-tasks` | **FAIL**，exit 1；2/2 tests 在 native write 前失败，0 skipped |
+| `.\gradlew.bat ':desktop-app:desktopExtendedTest' '-Daudiobridge.extendedDurationMinutes=1' '--rerun-tasks'` | PASS，exit 0，elapsed 60000 ms |
+
+fresh XML totals：
+
+| Task | Suites | Tests | Failures | Errors | Skipped |
+|---|---:|---:|---:|---:|---:|
+| `protocol:test` | 3 | 28 | 0 | 0 | 0 |
+| `desktop-app:test` | 25 | 196 | 0 | 0 | 0 |
+| `desktop-app:wasapiIntegrationTest` | 1 | 2 | 2 | 0 | 0 |
+| `desktop-app:desktopExtendedTest` | 1 | 1 | 0 | 0 | 0 |
+
+allocation regression 在 renderer thread 先 warm 20000 个 cycle，再测量 40000 个
+完整 event service pass。Java 21.0.11/JNA 5.19.1 的 fresh 结果：production 与匹配的
+public-JNA baseline 都是 22080000 bytes（552 bytes/cycle），raw baseline 是
+17280000 bytes（432 bytes/cycle），project delta 为 0。COM pass residual 为
+88 bytes/cycle；cached `WaitForMultipleObjects` residual 为 32 bytes/cycle；合计
+public-JNA residual 为 120 bytes/cycle。旧 Kernel32 dynamic proxy wait 在记录的运行中为
+593–659 bytes/call。该测试使用 fake COM callback 与真实 signaled Windows event；它不
+覆盖 native heap allocation，也不把当前 endpoint blocker 误报为真实 device success。
+
+一分钟扩展 profile 本轮观测 `pcm.rendered.bytes=7367040`、179 次
+underflow/rebuffer、JVM thread delta 0；这是 simulated stability evidence。
+
+## 2026-07-29 Task 7 fresh 验证（历史基线）
 
 以下命令在 Windows PowerShell 中由 Task 7 本轮实际执行：
 
@@ -82,7 +121,7 @@ brief 中未给 `-D...` 加引号的 PowerShell 形式首次被参数解析为�
 | `desktop-app:wasapiIntegrationTest` | 1 | 2 | 2 | 0 | 0 |
 | `desktop-app:desktopExtendedTest` | 1 | 1 | 0 | 0 | 0 |
 
-一分种扩展 profile 的额外观测包括 `elapsed.ms=60000`、
+一分钟扩展 profile 的额外观测包括 `elapsed.ms=60000`、
 `pcm.rendered.bytes=7401600`、222 次 underflow/rebuffer、JVM thread delta 0；这是
 simulated stability evidence，不是 native 或端到端 latency evidence。
 
@@ -103,7 +142,7 @@ IAudioClient3.GetSharedModeEnginePeriod failed with HRESULT 0x88890008
 `periodFrames=480`、`bufferFrames=1056`。这些数值只说明当时 endpoint 状态，不能作为
 本轮结果，也不能证明后来加入的 exact verifier 已穿过真实 device。新的 exact verifier
 已有 4/4 deterministic device-independent tests 验证 exact ordered tone、zero suffix、
-silent flag 与 scratch identity；但 fresh native 仍在 verifier 的 write 前被当前 endpoint
+silent flag 与 renderer fill-array identity；但 fresh native 仍在 verifier 的 write 前被当前 endpoint
 状态阻塞。
 
 独立 headless process probe 使用随机端口 54517 和 production composition 启动 server，
@@ -123,6 +162,8 @@ silent flag 与 scratch identity；但 fresh native 仍在 verifier 的 write �
   latency 低于 50 ms。
 - native tests 覆盖当前一台机器/当前默认 endpoint 的瞬时状态，不覆盖多设备、长期
   glitch/listening quality 或 OS-wide leak。
+- supported public JNA 5.19.1 仍有量化的 120-byte/event Java heap residual；升级
+  JNA 时必须重跑 allocation regression。当前测量不覆盖 native heap。
 - Protocol v1 仍为 draft，完整互操作与演进策略尚未冻结。
 
 ## 下一里程碑建议

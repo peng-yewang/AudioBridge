@@ -51,7 +51,7 @@ class JnaWasapiStreamIntegrationTest {
 
     @Test
     @Timeout(value = 15, unit = TimeUnit.SECONDS)
-    void rendersPrecomputedStereoToneThroughPipelineWithOneScratchBuffer() throws Exception {
+    void rendersPrecomputedStereoToneThroughPipelineWithOneRendererFillArray() throws Exception {
         Assumptions.assumeTrue(
                 System.getProperty("os.name", "").startsWith("Windows"),
                 "WASAPI integration requires Windows"
@@ -109,7 +109,7 @@ class JnaWasapiStreamIntegrationTest {
                     () -> assertEquals(tone.length, streams.confirmedToneBytes()),
                     () -> assertTrue(streams.confirmedNonZeroToneByte()),
                     () -> assertTrue(streams.delegatedWriteCycles() > 0),
-                    () -> assertTrue(streams.reusedOneScratchArray()),
+                    () -> assertTrue(streams.reusedOneRendererFillArray()),
                     () -> assertNull(runtimeFailure.get()),
                     () -> assertNull(metrics.failureReason()),
                     () -> assertFalse(metrics.threadAlive()),

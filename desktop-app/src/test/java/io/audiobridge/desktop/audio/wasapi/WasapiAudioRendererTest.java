@@ -102,7 +102,7 @@ class WasapiAudioRendererTest {
     }
 
     @Test
-    void audioEventsTransferPcmWithoutChangingBytesAndReuseOneScratchArray() throws Exception {
+    void audioEventsTransferPcmWithoutChangingBytesAndReuseOneRendererFillArray() throws Exception {
         byte[] source = patternedPcm(10);
         AudioPipeline pipeline = pipeline(32);
         accept(pipeline, source);

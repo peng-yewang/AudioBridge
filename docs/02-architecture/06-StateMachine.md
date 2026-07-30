@@ -1,7 +1,7 @@
 # AudioBridge State Machine
 
 > Desktop Session state machine: implemented
-> Last updated: 2026-07-29
+> Last updated: 2026-07-30
 
 ## 1. State ownership
 
@@ -29,7 +29,7 @@ stateDiagram-v2
     [*] --> CONNECTED: channelActive
     CONNECTED --> NEGOTIATING: legal HANDSHAKE
     NEGOTIATING --> READY: native renderer readiness succeeds
-    NEGOTIATING --> FAILED: native startup/readiness fails
+    NEGOTIATING --> FAILED: protocol/pipeline or native startup/readiness error
     READY --> STREAMING: first valid AUDIO
     STREAMING --> STREAMING: valid AUDIO
     CONNECTED --> CLOSING: close requested

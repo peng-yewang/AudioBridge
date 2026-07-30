@@ -171,6 +171,15 @@ that JNA Platform does not already define. `WAVEFORMATEX` layout and all GUIDs,
 vtable indices, flag values, HRESULT handling, and ownership rules receive
 focused tests.
 
+The implemented render path resolves hot COM and Kernel32 functions once,
+retains complete fixed argument arrays, passes raw by-reference storage
+pointers, reuses one returned-pointer view, and preboxes every legal endpoint
+frame argument during stream open. This removes project-created per-event call
+objects. JNA 5.19.1's supported public `Function.invokeInt` still clones each
+argument array internally; that residual is explicitly measured rather than
+described as zero allocation. The eager frame cache is capped at 48000 frames
+(one second); a larger endpoint buffer is a visible startup error.
+
 ## 5. Asynchronous handshake integration
 
 The M7 response contract remains byte-for-byte unchanged. M8 changes only the
@@ -300,8 +309,15 @@ timestamps, and failure reason. The immutable snapshot gains:
 
 For WASAPI, one render cycle is one nonzero writable-buffer service pass.
 Deadline-miss fields remain zero because the engine event, not a Java deadline,
-drives the Renderer. Metrics creation may allocate; the render loop itself may
-not allocate, log, format messages, or create temporary PCM arrays.
+drives the Renderer. Metrics creation may allocate. After warmup, the
+project-controlled service path creates no per-cycle PCM array, call container,
+pointer view, log entry, or formatted message. The supported public JNA layer
+has a measured 120-byte Java-heap residual per complete event: 88 bytes for the
+three COM calls and 32 bytes for the cached Windows wait. On Java 21.0.11/JNA
+5.19.1, the 40,000-cycle fake-COM test measured 552 bytes/cycle for production,
+552 for the matched public-JNA baseline, and 432 for the raw bridge baseline,
+for a 0-byte/cycle project delta. This is not a zero-allocation claim for JNA,
+native heap work, failure paths, or a real audio device.
 
 ## 10. Production composition
 
@@ -332,7 +348,8 @@ handshake, and `ACCEPTED` waits for that stream to become ready.
   during negotiation fail; channel close makes completion stale; callbacks
   return to the EventLoop; no hot-path allocation regression.
 - JNA binding constants and structure layout, GUIDs, vtable slots, HRESULT
-  translation, and frame/byte arithmetic.
+  translation, frame/byte arithmetic, and a warmed renderer-thread allocation
+  regression with matched public/raw JNA baselines.
 - Application composition test proves production selects WASAPI while tests
   can inject a fake factory.
 
@@ -408,3 +425,7 @@ selection, hot switching, and exclusive mode.
   later Session/reconnect design.
 - JNA native loading behavior on future JDK releases may require native-access
   JVM flags; Java 21 is the supported runtime for M8.
+- The measured 120-byte/event public-JNA residual is specific to JNA 5.19.1's
+  `Function.invokeInt` argument-array cloning. A JNA upgrade must rerun the
+  allocation regression; eliminating it would require an unsupported internal
+  API or a maintained native shim.

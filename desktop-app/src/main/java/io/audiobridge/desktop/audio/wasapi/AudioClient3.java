@@ -16,16 +16,27 @@ final class AudioClient3 extends ComObject {
     static final int GET_SHARED_MODE_ENGINE_PERIOD_SLOT = 18;
     static final int INITIALIZE_SHARED_AUDIO_STREAM_SLOT = 20;
 
+    private final IntByReference currentPaddingFrames = new IntByReference();
+    private final ComVtableMethod getCurrentPadding;
+
     AudioClient3(Pointer pointer) {
         super(pointer);
+        getCurrentPadding = bindHresult(
+                GET_CURRENT_PADDING_SLOT,
+                currentPaddingFrames.getPointer()
+        );
     }
 
     int getBufferSize(IntByReference bufferFrames) {
         return invokeHresult(GET_BUFFER_SIZE_SLOT, bufferFrames);
     }
 
-    int getCurrentPadding(IntByReference paddingFrames) {
-        return invokeHresult(GET_CURRENT_PADDING_SLOT, paddingFrames);
+    int getCurrentPadding() {
+        return getCurrentPadding.invokeHresult();
+    }
+
+    int currentPaddingFrames() {
+        return currentPaddingFrames.getValue();
     }
 
     int start() {

@@ -1,7 +1,7 @@
 # AudioBridge Audio Pipeline
 
 > Desktop WASAPI Renderer status: implemented
-> Last updated: 2026-07-29
+> Last updated: 2026-07-30
 
 ## 1. Implemented paths
 
@@ -100,12 +100,13 @@ On each render event:
 6. copy non-silent bytes to the native buffer and always pair `GetBuffer` with
    `ReleaseBuffer`.
 
-Stream construction allocates one endpoint-sized array held by
-`JnaWasapiStream`; it is currently retained and length-validated, not used by
-the hot render path. After `open()` returns, `WasapiAudioRenderer` allocates a
-second endpoint-sized fill array and reuses it for the renderer lifetime. The
-production event loop does not allocate a new PCM array, log, call the network,
-or block for PCM per cycle.
+After `open()` returns the endpoint size, `WasapiAudioRenderer` allocates the
+sole endpoint-sized PCM fill array and reuses it for the renderer lifetime.
+`JnaWasapiStream` owns no PCM scratch array. The production event loop does not
+allocate a new PCM array, log, call the network, or block for PCM per cycle.
+Its project-controlled native call containers and pointer views are also fixed;
+JNA 5.19.1's public invocation implementation retains a measured 120-byte Java
+heap allocation per full event service pass.
 
 ## 6. Validation boundaries
 

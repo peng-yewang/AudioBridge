@@ -3,7 +3,7 @@
 > Status: implemented for the headless Windows receiver
 > Platform: Windows 10+
 > Native bridge: JNA/JNA Platform 5.19.1
-> Last updated: 2026-07-29
+> Last updated: 2026-07-30
 
 ## 1. Scope and invariants
 
@@ -71,16 +71,18 @@ COM apartment
   -> MMCSS Audio registration
 ```
 
-After the endpoint buffer size is known, `JnaWasapiStreamFactory` first
-allocates one endpoint-buffer-sized array and passes it to `JnaWasapiStream`.
-The stream retains and length-validates that array; the current hot render path
-does not use it. After `open()` returns, `WasapiAudioRenderer` allocates a
-second endpoint-buffer-sized fill array for `PcmBufferFiller` and
-`stream.write`. Both arrays are fixed for their stream/renderer lifetime, so
-normal render events do not allocate PCM arrays. The stop event is manual-reset
-so a stop signal cannot be consumed/lost by one wait cycle. A monitor prevents
-cross-thread signalling from racing a stream after it has been unpublished for
-close.
+After `open()` reports the endpoint buffer size, `WasapiAudioRenderer`
+allocates the sole endpoint-buffer-sized PCM fill array for `PcmBufferFiller`
+and `stream.write`. `JnaWasapiStream` retains no PCM scratch array. During open
+it resolves the hot COM vtable functions, builds complete fixed argument
+containers, stores raw by-reference pointers, preboxes the endpoint frame
+range, creates one reusable returned-pointer view, and builds a native two-
+handle wait set. Endpoint buffers above 48000 frames/one second are rejected so
+the eager frame cache remains bounded. If wrapper construction fails after
+`GetService`, the newly returned render-client reference is explicitly
+released before the failure propagates. The stop event is manual-reset so a stop signal cannot be
+consumed/lost by one wait cycle. A monitor prevents cross-thread signalling
+from racing a stream after it has been unpublished for close.
 
 Cleanup first stops a started audio client, then releases the stack in reverse:
 
@@ -143,9 +145,22 @@ network data. For each render event:
    directly to the native pointer, while a wholly silent range uses
    `AUDCLNT_BUFFERFLAGS_SILENT`.
 
-Normal render events reuse the renderer fill array and JNA by-reference
-holders. The code does not allocate a new PCM array, log per event, invoke
-network code, wait for PCM, or call a device from the EventLoop.
+Normal render events reuse the renderer fill array, JNA by-reference storage,
+native-pointer view, preboxed frame arguments, cached vtable functions, and
+cached Windows wait function. The code does not allocate a new PCM array or
+project-owned native call container, log per event, invoke network code, wait
+for PCM, or call a device from the EventLoop.
+
+The allocation regression test warms 20,000 cycles and measures 40,000 complete
+fake-COM event service passes on the renderer thread. On Java 21.0.11 with JNA
+5.19.1, production measured 552 bytes/cycle, exactly matching an equivalent
+public-JNA baseline; the project-controlled delta was 0 bytes/cycle. A raw JNA
+bridge baseline measured 432 bytes/cycle. The remaining supported-public-API
+cost is therefore 120 bytes/cycle: 88 from the three COM
+`Function.invokeInt` calls and 32 from cached `WaitForMultipleObjects`.
+The former Kernel32 dynamic-proxy wait measured 593-659 bytes/call across the
+recorded runs. This is a bounded JNA argument-array clone residual, not a claim
+that the complete Java/native renderer performs zero allocation.
 
 ## 7. Runtime failure and stop
 
@@ -186,3 +201,7 @@ any endpoint period/buffer or blocking HRESULT, is recorded in
 
 These tests support cleanup of the resources owned by this implementation; they
 do not prove OS-wide leak freedom, listening quality, or end-to-end latency.
+The allocation fixture uses in-process fake COM callbacks and a real signaled
+Windows event; callback-side test allocations are removed with matched
+baselines. It does not measure native-heap allocation or a successful real
+audio-device service pass.

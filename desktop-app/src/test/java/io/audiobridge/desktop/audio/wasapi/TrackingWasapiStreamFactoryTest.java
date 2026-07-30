@@ -14,26 +14,26 @@ class TrackingWasapiStreamFactoryTest {
     private static final WasapiRendererConfig CONFIG = new WasapiRendererConfig(1, 1, false);
 
     @Test
-    void exactToneSequenceAcrossWritesUsesOneScratchAndDelegatesEveryCycle() {
+    void exactToneSequenceAcrossWritesReusesOneRendererFillArrayAndDelegatesEveryCycle() {
         byte[] expectedTone = {1, 2, 3, 4, 5, 6, 7, 8};
         RecordingStream delegateStream = new RecordingStream(1);
         TrackingWasapiStreamFactory factory = factory(delegateStream, expectedTone);
         WasapiStream stream = factory.open(PcmAudioFormat.DESKTOP_PCM, CONFIG);
-        byte[] scratch = {1, 2, 3, 4};
+        byte[] rendererFillArray = {1, 2, 3, 4};
 
-        stream.write(scratch, 0, 1, false);
-        scratch[0] = 5;
-        scratch[1] = 6;
-        scratch[2] = 7;
-        scratch[3] = 8;
-        stream.write(scratch, 0, 1, false);
+        stream.write(rendererFillArray, 0, 1, false);
+        rendererFillArray[0] = 5;
+        rendererFillArray[1] = 6;
+        rendererFillArray[2] = 7;
+        rendererFillArray[3] = 8;
+        stream.write(rendererFillArray, 0, 1, false);
 
         assertEquals(2, delegateStream.writeCount);
         assertArrayEquals(new byte[]{5, 6, 7, 8}, delegateStream.lastPcm);
         assertEquals(expectedTone.length, factory.confirmedToneBytes());
         assertTrue(factory.confirmedNonZeroToneByte());
         assertEquals(2, factory.delegatedWriteCycles());
-        assertTrue(factory.reusedOneScratchArray());
+        assertTrue(factory.reusedOneRendererFillArray());
     }
 
     @Test

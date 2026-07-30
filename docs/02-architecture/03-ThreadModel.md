@@ -1,7 +1,7 @@
 # AudioBridge Thread Model
 
 > Desktop WASAPI Renderer status: implemented
-> Last updated: 2026-07-29
+> Last updated: 2026-07-30
 
 ## 1. Desktop execution model
 
@@ -50,12 +50,12 @@ signed 16-bit little-endian, with four bytes per sample frame.
 
 The production renderer thread is named `audiobridge-wasapi-<sessionId>`. It
 owns one `WasapiStream`, all device COM interfaces, both Windows events, and
-its MMCSS registration. Stream construction first allocates one endpoint-sized
-array held by `JnaWasapiStream`; it is currently retained and length-validated
-only, not used on the hot render path. After `open()` returns, the renderer
-allocates a second endpoint-sized fill array for `PcmBufferFiller` and
-`stream.write`. Both are fixed for the stream/renderer lifetime; normal events
-reuse the fill array and allocate no PCM array. Its acquisition order is:
+its MMCSS registration. After `open()` reports the endpoint buffer size, the
+renderer allocates its sole endpoint-sized PCM fill array and reuses it for
+`PcmBufferFiller` and `stream.write` for the renderer lifetime.
+`JnaWasapiStream` owns no PCM scratch array. It instead prepares fixed native
+call state, by-reference storage, a reusable native-pointer view, and preboxed
+frame arguments while opening the stream. Its acquisition order is:
 
 ```text
 CoInitializeEx(MTA)
@@ -88,6 +88,11 @@ range from the bounded Pipeline, zero-fills missing bytes, and uses the WASAPI
 silent flag only when the whole range is silent. The stable prebuffer is 2880
 frames/11520 bytes/60 ms; an underflow returns to prebuffering. This alone
 prevents a current sub-50 ms end-to-end claim.
+
+Normal service passes allocate no project-owned per-event PCM array or native
+call container. JNA 5.19.1's supported public `Function.invokeInt` API still
+clones its fixed argument arrays; the measured residual is 120 bytes per event
+(88 for padding/GetBuffer/ReleaseBuffer and 32 for the cached Windows wait).
 
 The simulated renderer remains available for deterministic and extended tests.
 It owns `audiobridge-render-<sessionId>`, uses a configured 480-frame/10 ms

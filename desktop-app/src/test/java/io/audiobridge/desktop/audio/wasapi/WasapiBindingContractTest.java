@@ -159,6 +159,22 @@ class WasapiBindingContractTest {
     }
 
     @Test
+    void boundsTheEagerRenderFrameCacheToOneSecond() {
+        IllegalArgumentException failure = assertThrows(
+                IllegalArgumentException.class,
+                () -> new AudioRenderClient(
+                        Pointer.createConstant(1),
+                        AudioRenderClient.MAXIMUM_CACHED_FRAMES + 1
+                )
+        );
+
+        assertAll(
+                () -> assertEquals(48_000, AudioRenderClient.MAXIMUM_CACHED_FRAMES),
+                () -> assertTrue(failure.getMessage().contains("one-second cache limit"))
+        );
+    }
+
+    @Test
     void hresultFailureUsesUnsignedEightDigitHexadecimal() {
         WasapiException failure = new WasapiException("IAudioClient.Start", 0x8889_0004);
 
@@ -179,8 +195,8 @@ class WasapiBindingContractTest {
                         Guid.GUID.class, int.class, Pointer.class, PointerByReference.class),
                 () -> assertSignature(AudioClient3.class, "getBufferSize", int.class,
                         IntByReference.class),
-                () -> assertSignature(AudioClient3.class, "getCurrentPadding", int.class,
-                        IntByReference.class),
+                () -> assertSignature(AudioClient3.class, "getCurrentPadding", int.class),
+                () -> assertSignature(AudioClient3.class, "currentPaddingFrames", int.class),
                 () -> assertSignature(AudioClient3.class, "start", int.class),
                 () -> assertSignature(AudioClient3.class, "stop", int.class),
                 () -> assertSignature(AudioClient3.class, "setEventHandle", int.class,
@@ -192,10 +208,10 @@ class WasapiBindingContractTest {
                         IntByReference.class, IntByReference.class),
                 () -> assertSignature(AudioClient3.class, "initializeSharedAudioStream", int.class,
                         int.class, int.class, WaveFormatEx.class, Guid.GUID.class),
-                () -> assertSignature(AudioRenderClient.class, "getBuffer", int.class,
-                        int.class, PointerByReference.class),
+                () -> assertSignature(AudioRenderClient.class, "getBuffer", int.class, int.class),
+                () -> assertSignature(AudioRenderClient.class, "currentBuffer", Pointer.class),
                 () -> assertSignature(AudioRenderClient.class, "releaseBuffer", int.class,
-                        int.class, int.class),
+                        int.class, boolean.class),
                 () -> assertSignature(AvrtLibrary.class, "AvSetMmThreadCharacteristicsW",
                         WinNT.HANDLE.class, WString.class, IntByReference.class),
                 () -> assertSignature(AvrtLibrary.class, "AvRevertMmThreadCharacteristics",

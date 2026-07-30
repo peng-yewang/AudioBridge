@@ -60,8 +60,7 @@ public final class JnaWasapiStreamFactory implements WasapiStreamFactory {
             );
 
             int bufferFrames = endpointBufferFrames(audioClient, periodFrames);
-            AudioRenderClient renderClient = resources.push(renderClient(audioClient));
-            byte[] scratchBuffer = new byte[Math.multiplyExact(bufferFrames, FRAME_SIZE_BYTES)];
+            AudioRenderClient renderClient = resources.push(renderClient(audioClient, bufferFrames));
 
             stream = new JnaWasapiStream(
                     resources,
@@ -70,8 +69,7 @@ public final class JnaWasapiStreamFactory implements WasapiStreamFactory {
                     renderEvent,
                     stopEvent,
                     bufferFrames,
-                    periodFrames,
-                    scratchBuffer
+                    periodFrames
             );
             stream.primeSilence();
             resources.push(MmcssRegistration.open("Audio"));
@@ -188,20 +186,36 @@ public final class JnaWasapiStreamFactory implements WasapiStreamFactory {
                             + ", period=" + periodFrames
             );
         }
+        if(value > AudioRenderClient.MAXIMUM_CACHED_FRAMES) {
+            throw new IllegalStateException(
+                    "WASAPI endpoint buffer exceeds one second: buffer=" + value
+                            + ", maximum=" + AudioRenderClient.MAXIMUM_CACHED_FRAMES
+            );
+        }
         Math.multiplyExact(value, FRAME_SIZE_BYTES);
         return value;
     }
 
-    private static AudioRenderClient renderClient(AudioClient3 audioClient) {
+    private static AudioRenderClient renderClient(AudioClient3 audioClient, int bufferFrames) {
         PointerByReference result = new PointerByReference();
         checkHresult(
                 "IAudioClient.GetService(IAudioRenderClient)",
                 audioClient.getService(WasapiGuids.IID_AUDIO_RENDER_CLIENT, result)
         );
-        return new AudioRenderClient(requirePointer(
+        Pointer renderClientPointer = requirePointer(
                 "IAudioClient.GetService(IAudioRenderClient)",
                 result.getValue()
-        ));
+        );
+        try {
+            return new AudioRenderClient(renderClientPointer, bufferFrames);
+        } catch(Throwable constructionFailure) {
+            try {
+                ComObject.releaseInterface(renderClientPointer);
+            } catch(Throwable releaseFailure) {
+                constructionFailure.addSuppressed(releaseFailure);
+            }
+            throw propagate(constructionFailure);
+        }
     }
 
     static void checkHresult(String operation, int hresult) {

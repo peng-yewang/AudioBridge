@@ -11,8 +11,8 @@ final class TrackingWasapiStreamFactory implements WasapiStreamFactory {
     private final WasapiStreamFactory delegate;
     private final byte[] expectedTone;
 
-    private volatile byte[] scratch;
-    private volatile boolean oneScratchArray = true;
+    private volatile byte[] rendererFillArray;
+    private volatile boolean oneRendererFillArray = true;
     private volatile boolean confirmedNonZeroToneByte;
     private volatile long confirmedToneBytes;
     private volatile long delegatedWriteCycles;
@@ -57,8 +57,8 @@ final class TrackingWasapiStreamFactory implements WasapiStreamFactory {
         return confirmedNonZeroToneByte;
     }
 
-    boolean reusedOneScratchArray() {
-        return scratch != null && oneScratchArray;
+    boolean reusedOneRendererFillArray() {
+        return rendererFillArray != null && oneRendererFillArray;
     }
 
     private final class TrackingWasapiStream implements WasapiStream {
@@ -100,7 +100,7 @@ final class TrackingWasapiStreamFactory implements WasapiStreamFactory {
             byte[] checkedPcm = Objects.requireNonNull(pcm, "PCM data must not be null");
             int bytes = Math.multiplyExact(frames, frameSizeBytes);
             Objects.checkFromIndexSize(offset, bytes, checkedPcm.length);
-            observeScratch(checkedPcm);
+            observeRendererFillArray(checkedPcm);
 
             long confirmed = confirmedToneBytes;
             int confirmedIndex = Math.toIntExact(confirmed);
@@ -151,12 +151,12 @@ final class TrackingWasapiStreamFactory implements WasapiStreamFactory {
         }
     }
 
-    private void observeScratch(byte[] pcm) {
-        byte[] first = scratch;
+    private void observeRendererFillArray(byte[] pcm) {
+        byte[] first = rendererFillArray;
         if(first == null) {
-            scratch = pcm;
+            rendererFillArray = pcm;
         } else if(first != pcm) {
-            oneScratchArray = false;
+            oneRendererFillArray = false;
         }
     }
 }

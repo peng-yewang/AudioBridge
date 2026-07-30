@@ -3,6 +3,7 @@ package io.audiobridge.desktop.audio.renderer;
 import io.audiobridge.desktop.audio.pipeline.AudioPipeline;
 
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -198,6 +199,7 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
     @Override
     public CompletableFuture<Void> stop() {
         boolean completeWithoutThread = false;
+        CancellationException cancelledStartup = null;
         synchronized(lifecycleMonitor) {
             if(termination.isDone()) {
                 return termination;
@@ -208,11 +210,15 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
                 renderCycle.markStopped();
                 stoppedAtNanos = clock.nanoTime();
                 completeWithoutThread = true;
+                cancelledStartup = new CancellationException(
+                        "Simulated renderer stopped before becoming ready"
+                );
             } else {
                 renderThread.interrupt();
             }
         }
         if(completeWithoutThread) {
+            start.completeExceptionally(cancelledStartup);
             termination.complete(null);
         }
         return termination;

@@ -4,13 +4,8 @@ import com.sun.jna.Pointer;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.Win32Exception;
 import com.sun.jna.platform.win32.WinBase;
-import com.sun.jna.platform.win32.WinNT;
-import com.sun.jna.ptr.IntByReference;
-import com.sun.jna.ptr.PointerByReference;
 
 import java.util.Objects;
-
-import static io.audiobridge.desktop.audio.wasapi.WasapiConstants.AUDCLNT_BUFFERFLAGS_SILENT;
 
 final class JnaWasapiStream implements WasapiStream {
     private static final int FRAME_SIZE_BYTES = 4;
@@ -22,10 +17,7 @@ final class JnaWasapiStream implements WasapiStream {
     private final WinEvent renderEvent;
     private final WinEvent stopEvent;
     private final WasapiStreamInfo info;
-    private final byte[] scratchBuffer;
-    private final IntByReference paddingFrames = new IntByReference();
-    private final PointerByReference nativeBuffer = new PointerByReference();
-    private final WinNT.HANDLE[] waitHandles;
+    private final Win32WaitSet waitSet;
     private final Object stopMonitor = new Object();
 
     private WinEvent publishedStopEvent;
@@ -40,8 +32,7 @@ final class JnaWasapiStream implements WasapiStream {
             WinEvent renderEvent,
             WinEvent stopEvent,
             int bufferFrames,
-            int periodFrames,
-            byte[] scratchBuffer
+            int periodFrames
     ) {
         this.resources = Objects.requireNonNull(resources, "Resources must not be null");
         this.audioClient = Objects.requireNonNull(audioClient, "Audio client must not be null");
@@ -49,13 +40,10 @@ final class JnaWasapiStream implements WasapiStream {
         this.renderEvent = Objects.requireNonNull(renderEvent, "Render event must not be null");
         this.stopEvent = Objects.requireNonNull(stopEvent, "Stop event must not be null");
         this.info = new WasapiStreamInfo(bufferFrames, periodFrames, FRAME_SIZE_BYTES);
-        this.scratchBuffer = Objects.requireNonNull(scratchBuffer, "Scratch buffer must not be null");
-        if(scratchBuffer.length != info.bufferBytes()) {
-            throw new IllegalArgumentException(
-                    "Scratch buffer must match endpoint buffer bytes: " + scratchBuffer.length
-            );
-        }
-        this.waitHandles = new WinNT.HANDLE[]{renderEvent.handle(), stopEvent.handle()};
+        this.waitSet = this.resources.push(new Win32WaitSet(
+                renderEvent.handle(),
+                stopEvent.handle()
+        ));
         synchronized(stopMonitor) {
             publishedStopEvent = stopEvent;
         }
@@ -96,12 +84,7 @@ final class JnaWasapiStream implements WasapiStream {
         if(!started) {
             throw new IllegalStateException("WASAPI stream must be started before awaiting events");
         }
-        int waitResult = Kernel32.INSTANCE.WaitForMultipleObjects(
-                waitHandles.length,
-                waitHandles,
-                false,
-                WinBase.INFINITE
-        );
+        int waitResult = waitSet.await();
         if(waitResult == WinBase.WAIT_OBJECT_0) {
             return WasapiWaitResult.AUDIO_READY;
         }
@@ -122,9 +105,9 @@ final class JnaWasapiStream implements WasapiStream {
         requireUsableOwner();
         JnaWasapiStreamFactory.checkHresult(
                 "IAudioClient.GetCurrentPadding",
-                audioClient.getCurrentPadding(paddingFrames)
+                audioClient.getCurrentPadding()
         );
-        int padding = paddingFrames.getValue();
+        int padding = audioClient.currentPaddingFrames();
         if(padding < 0 || padding > info.bufferFrames()) {
             throw new IllegalStateException(
                     "IAudioClient.GetCurrentPadding returned an invalid value: padding="
@@ -205,15 +188,14 @@ final class JnaWasapiStream implements WasapiStream {
             int offset,
             int bytes
     ) {
-        nativeBuffer.setValue(null);
         JnaWasapiStreamFactory.checkHresult(
                 "IAudioRenderClient.GetBuffer",
-                renderClient.getBuffer(frames, nativeBuffer)
+                renderClient.getBuffer(frames)
         );
 
         Throwable primary = null;
         try {
-            Pointer data = nativeBuffer.getValue();
+            Pointer data = renderClient.currentBuffer();
             if(data == null || Pointer.nativeValue(data) == 0) {
                 throw new IllegalStateException(
                         "IAudioRenderClient.GetBuffer returned a null native buffer"
@@ -229,10 +211,7 @@ final class JnaWasapiStream implements WasapiStream {
             try {
                 JnaWasapiStreamFactory.checkHresult(
                         "IAudioRenderClient.ReleaseBuffer",
-                        renderClient.releaseBuffer(
-                                frames,
-                                entirelySilent ? AUDCLNT_BUFFERFLAGS_SILENT : 0
-                        )
+                        renderClient.releaseBuffer(frames, entirelySilent)
                 );
             } catch(Throwable releaseFailure) {
                 if(primary != null) {

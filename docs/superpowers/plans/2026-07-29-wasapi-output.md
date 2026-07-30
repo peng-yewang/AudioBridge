@@ -541,8 +541,10 @@ Follow the exact acquisition sequence from the design. On any exception, close
 the partial resource stack before rethrowing. Query
 `GetSharedModeEnginePeriod` for `WaveFormatEx.desktopPcm()` and select
 `defaultPeriodFrames`. Initialize only with EVENTCALLBACK, register the render
-event, obtain buffer size and render service, and allocate one Java scratch
-array of `bufferFrames * 4` bytes using checked arithmetic.
+event, and obtain buffer size and render service. Preserve the checked
+`bufferFrames * 4` arithmetic. After `open()` returns, the renderer allocates
+its sole endpoint-sized PCM fill array; the stream does not retain a second PCM
+array.
 
 Reject unsupported format, null COM pointers, invalid period ranges, a buffer
 smaller than one period, or any failed HRESULT with `WasapiException` carrying
@@ -625,7 +627,7 @@ git commit -m "feat(desktop): implement WASAPI native stream"
 - Produces: `WasapiAudioRenderer implements AudioRenderer`
 - Produces: `WasapiAudioRendererFactory implements AudioRendererFactory`
 - Consumes: shared `PcmBufferFiller`, async Renderer start contract, `WasapiStreamFactory`, and WASAPI config
-- Guarantees: native-event cadence, no per-cycle allocation, one startup result, one runtime failure notification, and bounded asynchronous stop
+- Guarantees: native-event cadence, no project-created per-cycle PCM/call-container allocation, a quantified supported-public-JNA residual, one startup result, one runtime failure notification, and bounded asynchronous stop
 
 - [ ] **Step 1: Create a strict fake stream and failing Renderer tests**
 
