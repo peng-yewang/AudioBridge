@@ -1,46 +1,45 @@
 # AudioBridge Audio Pipeline
 
-> Simulated Renderer status: implemented
-> Last updated: 2026-07-28
+> Desktop WASAPI Renderer status: implemented
+> Last updated: 2026-07-29
 
-## 1. Current scope
+## 1. Implemented paths
 
-The implemented Desktop receive and simulated render path is:
+The public Desktop application uses the production path:
 
 ```text
 PacketDecoder -> AudioSession -> AudioPipeline -> PcmRingBuffer
-                                                -> SimulatedAudioRenderer
-                                                -> PcmOutput
+                                                -> WasapiAudioRenderer
+                                                -> JnaWasapiStream
+                                                -> default Windows endpoint
 ```
 
-The Renderer validates buffering, timing, silence, and lifecycle behavior. Its
-default `DiscardingPcmOutput` consumes complete periods without playing them.
-Android capture, JNA, WASAPI, real-device playback, and listening tests are not
-implemented.
+Ordinary tests and explicit lower-level compositions can inject the simulated
+path:
 
-## 2. Accepted format and sizing
+```text
+AudioPipeline -> PcmRingBuffer -> SimulatedAudioRenderer -> PcmOutput
+```
 
-The current Desktop accepts exactly one format:
+`PcmOutput`/`DiscardingPcmOutput` are simulation-only. Production WASAPI owns a
+`WasapiStream` directly and does not adapt native playback through `PcmOutput`.
+
+## 2. Fixed format and sizing
+
+Desktop accepts exactly PCM 48000 Hz, stereo, signed 16-bit little-endian:
 
 | Property | Value |
 |---|---:|
-| Encoding | PCM |
-| Sample rate | 48000 Hz |
-| Channels | 2 |
-| Sample format | signed 16-bit integer |
-| Byte order | little-endian |
-| Sample-frame size | 4 bytes |
+| Frame size | 4 bytes |
+| Nominal 10 ms frames/bytes | 480 / 1920 |
+| Stable prebuffer | 2880 frames / 11520 bytes / 60 ms |
+| RingBuffer capacity | 4800 frames / 19200 bytes / 100 ms |
+| Typical 20 ms wire PCM payload | 3840 bytes |
 
-At this format:
-
-- A 10 ms Renderer period is 480 frames / 1920 bytes.
-- The stable 60 ms prebuffer is 2880 frames / 11520 bytes.
-- The fixed 100 ms RingBuffer is 4800 frames / 19200 bytes.
-- A 20 ms network packet normally carries 3840 PCM bytes.
-
-There is no resampler or format converter. Wire v1 does not carry encoding,
-signedness, or byte-order fields; in the current draft they are fixed
-PCM/signed/little-endian constraints.
+Wire v1 does not carry encoding, signedness, or byte order; they are fixed by
+the current protocol contract. There is no resampler or format converter. The
+60 ms prebuffer means current implementation evidence cannot support a target
+end-to-end latency below 50 ms.
 
 ## 3. AudioPipeline contract
 
@@ -54,85 +53,74 @@ AudioPipelineMetrics metrics();
 ```
 
 - `start` and `stop` are idempotent.
-- `accept` is valid only while running and validates packet format and
+- `accept` is valid only while running and validates packet format plus
   sample-frame alignment before changing the buffer.
-- `read` is non-waiting and returns only the number of bytes copied.
-- `read` never creates silence; Renderer owns zero-fill policy.
+- `read` is non-waiting and copies only available aligned bytes; it never
+  creates silence.
+- Renderer-side `PcmBufferFiller` owns prebuffer, zero-fill, underflow, and
+  rebuffer policy.
 - `reset` stops the Pipeline, clears the buffer/metrics, and clears sequence and
   timestamp state.
-- Non-allocating `format()`, `capacityBytes()`, and `bufferedBytes()` accessors
-  support the Renderer hot path.
-- The Pipeline has no Netty, JavaFX, JNA, WASAPI, or device dependency.
+- The Pipeline has no Netty, JavaFX, JNA, COM, WASAPI, or device dependency.
 
-`accept` takes the shared side of a non-fair lifecycle lock with `tryLock`, so
-the packet path never waits for lifecycle work. `start`, `stop`, and `reset`
-take the exclusive side at lifecycle boundaries. Session producer lifecycle
-events remain serialized by the owning Channel EventLoop.
+Packet acceptance uses a non-waiting shared lifecycle lock. Lifecycle changes
+use the exclusive side only at start/stop/reset boundaries.
 
 ## 4. Fixed-capacity RingBuffer
 
-`PcmRingBuffer` owns one constructor-allocated `byte[]`. Capacity, offsets, and
+`PcmRingBuffer` owns one constructor-allocated array. Capacity, offsets, and
 lengths are sample-frame aligned; wraparound uses at most two array copies.
-Normal producer and consumer calls use non-fair `ReentrantLock.tryLock`:
+Both producer and consumer use a non-fair `ReentrantLock.tryLock`:
 
-- Producer contention discards the complete incoming write.
-- Consumer contention returns zero, which the Renderer treats as missing PCM.
-- Overflow drops the oldest complete sample frames to preserve bounded latency.
-- Input larger than capacity retains only its newest aligned suffix.
-- Underflow returns available complete frames and never fabricates bytes.
+- producer contention discards the complete incoming write;
+- consumer contention returns zero;
+- overflow drops oldest complete frames to preserve bounded latency;
+- input larger than capacity retains only its newest aligned suffix;
+- underflow returns available frames and never fabricates PCM.
 
-The capacity cannot grow beyond 19200 bytes. Ring metrics expose capacity,
-occupancy, written/read bytes, overflow count/bytes, contention-dropped bytes,
-underflow count, and high watermark.
+The RingBuffer cannot grow beyond 19200 bytes. Metrics expose occupancy,
+written/read bytes, overflow, contention drop, underflow, and high watermark.
 
-## 5. Renderer behavior
+## 5. Production WASAPI fill behavior
 
-After the Session accepts its first legal handshake, it starts the Pipeline and
-one dedicated Renderer thread. The default Renderer operates as follows:
+After a legal handshake, the dedicated renderer opens the default
+`eRender`/`eMultimedia` endpoint as an event-driven shared `IAudioClient3`
+stream using its default shared engine period. The endpoint-reported period and
+buffer sizes, rather than the simulated 10 ms cadence, determine event writes.
 
-1. Enter `PREBUFFERING` and emit full silent periods without consuming PCM
-   until occupancy reaches 11520 bytes.
-2. Enter `RUNNING` and request exactly 1920 bytes every 10 ms.
-3. If the read is short, zero-fill the suffix and count underflow/silence.
-4. With stable rebuffering enabled, return to `PREBUFFERING` after that short
-   read.
-5. On stop, wake and terminate asynchronously; never join on the EventLoop.
+On each render event:
 
-`PcmRenderCycle` allocates one reusable period buffer in its constructor.
-Normal cycles do not allocate a temporary PCM array and always call
-`PcmOutput.write` with one complete period. `PcmOutput` is the isolation
-boundary for a future WASAPI implementation.
+1. query current endpoint padding and derive writable frames;
+2. leave buffered PCM untouched and prepare silence until occupancy reaches
+   2880 frames;
+3. while running, request exactly the writable byte count from the Pipeline;
+4. zero-fill any unread suffix and mark the range entirely silent only if no PCM
+   bytes were read;
+5. after a short read, return to prebuffering under stable policy;
+6. copy non-silent bytes to the native buffer and always pair `GetBuffer` with
+   `ReleaseBuffer`.
 
-The timing loop uses absolute monotonic deadlines. On-time operation advances
-by one nominal period; lateness of at least one period reanchors at
-`now + period`, so there is no burst catch-up. Optional jitter is applied only
-to waiting and does not alter PCM cadence or byte counts.
+One endpoint-sized scratch array is allocated after stream open and reused for
+the renderer lifetime. The production event loop does not allocate a new PCM
+array, log, call the network, or block for PCM per cycle.
 
-## 6. Metrics and validation profiles
+## 6. Validation boundaries
 
-Renderer metrics expose state/thread liveness, render/prebuffer cycle counts,
-requested/read/silence bytes, underflow/rebuffer counts, deadline misses and
-maximum lateness, current/minimum/maximum/average buffer occupancy, start/stop
-timestamps, and failure reason. Session metrics include the Renderer snapshot;
-Pipeline/Ring metrics remain independently available.
+Ordinary tests use fake/simulated streams to cover exact bytes, buffering,
+asynchronous readiness, startup/runtime failure, repeated close, resource order,
+and named-thread exit without requiring a device. `desktopExtendedTest` uses the
+simulated production clock/parking cadence and is separately tagged.
 
-Two profiles cover different risks:
+`wasapiIntegrationTest` is opt-in and strict. On Windows it opens the current
+default endpoint with fixed 48000/2/s16LE, exercises the event lifecycle, and
+attempts an exact precomputed tone path. It does not skip incompatible formats,
+fall back, retry, or enable automatic conversion. Passing fake/unit tests do not
+prove listening quality, OS-wide leak freedom, or end-to-end latency.
 
-- The default deterministic short profile coordinates one producer and one real
-  Renderer thread, processes more than 100000 patterned frames, verifies frame
-  alignment/checksums/order, and reconciles permitted gaps with bounded drop
-  metrics. It uses injected timing and is suitable for normal tests.
-- `desktopExtendedTest` is separately tagged and excluded from normal tests. It
-  uses production `System.nanoTime`, production parking, real cadence, seeded
-  0..500000 ns wait jitter, fixed heap samples, and bounded cleanup. Its default
-  duration is 30 minutes; Task 6 validates it with a one-minute override.
+## 7. Deferred work
 
-These are simulated/bounded engineering checks. They do not validate a real
-audio device, listening quality, end-to-end latency, or long-term memory safety.
-
-## 7. Future work
-
-The next playback step is an isolated WASAPI `PcmOutput` backend with real
-device-period, latency, glitch, and listening measurements. A lock-free buffer
-is not planned unless profiling shows the current short critical sections are
-a real bottleneck.
+Device picker, default-device hot switch, retry/fallback, exclusive mode,
+resampling/format conversion, measured latency tuning, Android capture/sending,
+and UDP Discovery remain unimplemented. A lock-free buffer is not planned
+unless profiling demonstrates that the current short critical sections are a
+problem.
