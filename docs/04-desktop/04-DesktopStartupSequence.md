@@ -82,10 +82,17 @@ On `audiobridge-wasapi-<sessionId>` the fixed order is:
 7. query `GetSharedModeEnginePeriod` and choose the default period;
 8. call `InitializeSharedAudioStream(EVENTCALLBACK, defaultPeriod, format)` and
    `SetEventHandle`;
-9. query endpoint buffer size and acquire `IAudioRenderClient`;
-10. allocate one endpoint-sized scratch array and prime the buffer with silence;
-11. register MMCSS task `Audio`;
+9. query endpoint buffer size, acquire `IAudioRenderClient`, and allocate the
+   first endpoint-sized array for `JnaWasapiStream` (currently retained and
+   length-validated, but not used by the hot render path);
+10. construct the stream, prime the buffer with silence, and register MMCSS task
+    `Audio`;
+11. after `open()` returns, `WasapiAudioRenderer` allocates a second
+    endpoint-sized fill array, used to prepare PCM for `stream.write`;
 12. call `IAudioClient.Start`, then complete readiness.
+
+Both arrays are fixed for this stream/renderer lifetime; normal render events
+reuse the renderer fill array and do not allocate PCM arrays per event.
 
 There is no picker, alternate endpoint, retry, exclusive mode, resampler, or
 automatic format conversion.

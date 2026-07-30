@@ -100,9 +100,12 @@ On each render event:
 6. copy non-silent bytes to the native buffer and always pair `GetBuffer` with
    `ReleaseBuffer`.
 
-One endpoint-sized scratch array is allocated after stream open and reused for
-the renderer lifetime. The production event loop does not allocate a new PCM
-array, log, call the network, or block for PCM per cycle.
+Stream construction allocates one endpoint-sized array held by
+`JnaWasapiStream`; it is currently retained and length-validated, not used by
+the hot render path. After `open()` returns, `WasapiAudioRenderer` allocates a
+second endpoint-sized fill array and reuses it for the renderer lifetime. The
+production event loop does not allocate a new PCM array, log, call the network,
+or block for PCM per cycle.
 
 ## 6. Validation boundaries
 

@@ -49,9 +49,13 @@ overflow drops oldest aligned frames. The fixed format is 48000 Hz, stereo,
 signed 16-bit little-endian, with four bytes per sample frame.
 
 The production renderer thread is named `audiobridge-wasapi-<sessionId>`. It
-owns one `WasapiStream`, one endpoint-sized scratch array, all device COM
-interfaces, both Windows events, and its MMCSS registration. Its acquisition
-order is:
+owns one `WasapiStream`, all device COM interfaces, both Windows events, and
+its MMCSS registration. Stream construction first allocates one endpoint-sized
+array held by `JnaWasapiStream`; it is currently retained and length-validated
+only, not used on the hot render path. After `open()` returns, the renderer
+allocates a second endpoint-sized fill array for `PcmBufferFiller` and
+`stream.write`. Both are fixed for the stream/renderer lifetime; normal events
+reuse the fill array and allocate no PCM array. Its acquisition order is:
 
 ```text
 CoInitializeEx(MTA)

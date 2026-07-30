@@ -71,10 +71,16 @@ COM apartment
   -> MMCSS Audio registration
 ```
 
-The renderer also owns one endpoint-buffer-sized scratch array. The stop event
-is manual-reset so a stop signal cannot be consumed/lost by one wait cycle. A
-monitor prevents cross-thread signalling from racing a stream after it has
-been unpublished for close.
+After the endpoint buffer size is known, `JnaWasapiStreamFactory` first
+allocates one endpoint-buffer-sized array and passes it to `JnaWasapiStream`.
+The stream retains and length-validates that array; the current hot render path
+does not use it. After `open()` returns, `WasapiAudioRenderer` allocates a
+second endpoint-buffer-sized fill array for `PcmBufferFiller` and
+`stream.write`. Both arrays are fixed for their stream/renderer lifetime, so
+normal render events do not allocate PCM arrays. The stop event is manual-reset
+so a stop signal cannot be consumed/lost by one wait cycle. A monitor prevents
+cross-thread signalling from racing a stream after it has been unpublished for
+close.
 
 Cleanup first stops a started audio client, then releases the stack in reverse:
 
@@ -137,9 +143,9 @@ network data. For each render event:
    directly to the native pointer, while a wholly silent range uses
    `AUDCLNT_BUFFERFLAGS_SILENT`.
 
-Normal render events reuse the scratch array and JNA by-reference holders. The
-code does not allocate a new PCM array, log per event, invoke network code, wait
-for PCM, or call a device from the EventLoop.
+Normal render events reuse the renderer fill array and JNA by-reference
+holders. The code does not allocate a new PCM array, log per event, invoke
+network code, wait for PCM, or call a device from the EventLoop.
 
 ## 7. Runtime failure and stop
 
