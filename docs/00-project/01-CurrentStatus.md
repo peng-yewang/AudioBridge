@@ -89,6 +89,33 @@ baseline 552 bytes/cycle、raw baseline 432 bytes/cycle、project delta 0 bytes/
 一分钟 simulated profile 本轮观测 `pcm.rendered.bytes=7374720`、114 次
 underflow/rebuffer、JVM heap delta 0、JVM thread delta 0。
 
+## 2026-08-03 endpoint format root-cause diagnosis
+
+`0x88890008` 已确认是 endpoint format 状态导致，而不是 `WAVEFORMATEX` layout、
+COM vtable slot 或 `GetSharedModeEnginePeriod` 参数错误：
+
+- endpoint mix 为 48000 Hz / 2ch / 32-bit float 时，固定 48000 Hz / 2ch /
+  16-bit PCM 的 `IsFormatSupported` 返回 `S_OK`，requested/mix period query 均返回
+  `S_OK`，严格 silence/tone native tests 2/2 通过；观测 period 480 frames、buffer
+  1056 frames、tone 48000 bytes 全部确认写入。
+- 连续五轮严格 native tests 的实际结果为前三轮通过、后两轮失败。失败后立即探测到
+  endpoint mix 已切换为 44100 Hz / 2ch / 32-bit float；固定 48000 Hz 请求返回
+  `S_FALSE`，closest match 为 44100 Hz mix format，requested period query 随后返回
+  `AUDCLNT_E_UNSUPPORTED_FORMAT (0x88890008)`，mix period query 仍为 `S_OK`。
+
+这符合 Microsoft 对 WASAPI shared-mode 的约束：audio engine 通常只对与 mix format
+采样率和声道数相同的 client format 提供有限 sample representation conversion。
+`WasapiEndpointFormatDiagnosticTest` 现在会在 opt-in native suite 中报告 requested、mix、
+closest format 和两种 period query 结果。
+
+当前分支继续保持 strict 48000 Hz direct path，不自动重试、不修改系统 endpoint、也不
+隐藏启用 sample-rate conversion。实际播放要求 Windows 默认 render endpoint 的 shared
+format 为 48000 Hz / stereo；44.1 kHz 等 endpoint 兼容属于后续独立设计范围。
+
+加入诊断后的 fresh 结果为：`clean build` PASS、protocol 28/28 PASS、desktop 198/198
+PASS；opt-in native suite 共 3 tests，capability diagnostic 1 PASS，strict silence/tone
+2 FAIL，失败仍为 requested period 的 `0x88890008`，0 skipped。
+
 ## 2026-07-30 final-fix 验证
 
 本轮在 Windows PowerShell 中实际执行：

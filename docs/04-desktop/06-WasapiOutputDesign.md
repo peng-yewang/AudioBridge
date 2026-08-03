@@ -205,6 +205,19 @@ incompatible endpoint into a skip. The latest literal native result, including
 any endpoint period/buffer or blocking HRESULT, is recorded in
 `docs/00-project/01-CurrentStatus.md`.
 
+`WasapiEndpointFormatDiagnosticTest` reports the requested PCM format, current
+mix format, shared-mode closest match, and requested/mix engine-period HRESULTs.
+This distinguishes an invalid binding from an endpoint whose mix sample rate
+changed. The diagnostic does not change the endpoint or relax the strict native
+acceptance tests.
+
+The compatibility boundary follows Microsoft's
+[Device Formats](https://learn.microsoft.com/en-us/windows/win32/coreaudio/device-formats)
+and
+[IAudioClient::IsFormatSupported](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-isformatsupported)
+guidance: shared-mode conversion is limited, while the endpoint mix format is
+always supported.
+
 These tests support cleanup of the resources owned by this implementation; they
 do not prove OS-wide leak freedom, listening quality, or end-to-end latency.
 The allocation fixture uses in-process fake COM callbacks and a real signaled
