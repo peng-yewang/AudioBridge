@@ -9,6 +9,7 @@ import java.util.Objects;
 
 final class JnaWasapiStream implements WasapiStream {
     private static final int FRAME_SIZE_BYTES = 4;
+    private static final int WAIT_TIMEOUT = 0x0000_0102;
 
     private final Thread ownerThread = Thread.currentThread();
     private final NativeResourceStack resources;
@@ -24,6 +25,7 @@ final class JnaWasapiStream implements WasapiStream {
     private boolean primed;
     private boolean started;
     private boolean closed;
+    private volatile boolean stopRequested;
 
     JnaWasapiStream(
             NativeResourceStack resources,
@@ -107,20 +109,28 @@ final class JnaWasapiStream implements WasapiStream {
         if(!started) {
             throw new IllegalStateException("WASAPI stream must be started before awaiting events");
         }
-        int waitResult = waitSet.await();
-        if(waitResult == WinBase.WAIT_OBJECT_0) {
-            return WasapiWaitResult.AUDIO_READY;
+        while(true) {
+            int waitResult = waitSet.await();
+            if(waitResult == WinBase.WAIT_OBJECT_0) {
+                return WasapiWaitResult.AUDIO_READY;
+            }
+            if(waitResult == WinBase.WAIT_OBJECT_0 + 1) {
+                return WasapiWaitResult.STOP_REQUESTED;
+            }
+            if(waitResult == WAIT_TIMEOUT) {
+                if(stopRequested) {
+                    return WasapiWaitResult.STOP_REQUESTED;
+                }
+                continue;
+            }
+            if(waitResult == WinBase.WAIT_FAILED) {
+                throw new Win32Exception(Kernel32.INSTANCE.GetLastError());
+            }
+            throw new IllegalStateException(
+                    "WaitForMultipleObjects returned an unexpected result: "
+                            + Integer.toUnsignedString(waitResult)
+            );
         }
-        if(waitResult == WinBase.WAIT_OBJECT_0 + 1) {
-            return WasapiWaitResult.STOP_REQUESTED;
-        }
-        if(waitResult == WinBase.WAIT_FAILED) {
-            throw new Win32Exception(Kernel32.INSTANCE.GetLastError());
-        }
-        throw new IllegalStateException(
-                "WaitForMultipleObjects returned an unexpected result: "
-                        + Integer.toUnsignedString(waitResult)
-        );
     }
 
     @Override
@@ -166,6 +176,7 @@ final class JnaWasapiStream implements WasapiStream {
     @Override
     public void signalStop() {
         synchronized(stopMonitor) {
+            stopRequested = true;
             WinEvent currentStopEvent = publishedStopEvent;
             if(currentStopEvent != null) {
                 currentStopEvent.signal();
@@ -217,6 +228,7 @@ final class JnaWasapiStream implements WasapiStream {
         );
 
         Throwable primary = null;
+        boolean bufferFilled = false;
         try {
             Pointer data = renderClient.currentBuffer();
             if(data == null || Pointer.nativeValue(data) == 0) {
@@ -227,6 +239,7 @@ final class JnaWasapiStream implements WasapiStream {
             if(!entirelySilent) {
                 data.write(0, pcm, offset, bytes);
             }
+            bufferFilled = true;
         } catch(Throwable failure) {
             primary = failure;
             throw propagate(failure);
@@ -234,7 +247,7 @@ final class JnaWasapiStream implements WasapiStream {
             try {
                 JnaWasapiStreamFactory.checkHresult(
                         "IAudioRenderClient.ReleaseBuffer",
-                        renderClient.releaseBuffer(frames, entirelySilent)
+                        renderClient.releaseBuffer(frames, entirelySilent || !bufferFilled)
                 );
             } catch(Throwable releaseFailure) {
                 if(primary != null) {

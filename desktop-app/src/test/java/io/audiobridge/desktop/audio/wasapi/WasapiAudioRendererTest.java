@@ -396,7 +396,7 @@ class WasapiAudioRendererTest {
     }
 
     @Test
-    void signalStopFailureDoesNotEscapeAndARepeatedStopRetriesTheWakeup() throws Exception {
+    void signalStopFailureDoesNotEscapeAndBoundedAwaitFallbackCompletesCleanup() throws Exception {
         IllegalStateException signalFailure = new IllegalStateException("SetEvent failed");
         FakeWasapiStream stream = new FakeWasapiStream(info(8, 2));
         Fixture fixture = fixture("signal-stop-failure", pipeline(32), config(2, 2, true), stream);
@@ -405,14 +405,13 @@ class WasapiAudioRendererTest {
         stream.failNextSignalStopWith(signalFailure);
 
         try {
-            CompletableFuture<Void> firstStop = assertDoesNotThrow(fixture.renderer()::stop);
-            assertFalse(firstStop.isDone());
-            CompletableFuture<Void> secondStop = assertDoesNotThrow(fixture.renderer()::stop);
-            assertSame(firstStop, secondStop);
+            CompletableFuture<Void> termination = assertDoesNotThrow(fixture.renderer()::stop);
+            assertFalse(termination.isDone());
             awaitTerminationAndThreadExit(fixture);
 
             assertAll(
-                    () -> assertEquals(2, stream.signalStopCount()),
+                    () -> assertSame(termination, fixture.renderer().termination()),
+                    () -> assertEquals(1, stream.signalStopCount()),
                     () -> assertEquals(List.of(signalFailure), fixture.reportedFailures()),
                     () -> assertEquals(RendererState.FAILED, fixture.renderer().metrics().state()),
                     () -> assertTrue(

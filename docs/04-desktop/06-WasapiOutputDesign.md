@@ -133,8 +133,12 @@ startup remains cancellation and cannot be converted into a false success.
 
 ## 6. Event-driven PCM transfer
 
-The renderer waits indefinitely on the render event and stop event, never on
-network data. For each render event:
+The renderer waits on the render event and stop event with a fixed one-second
+native timeout, never on network data. An ordinary timeout is handled inside the
+stream and immediately waits again. If `signalStop()` recorded a stop request but
+`SetEvent` failed, the next timeout returns `STOP_REQUESTED`; shutdown therefore
+remains bounded without moving HANDLE ownership off the renderer thread. For each
+render event:
 
 1. `GetCurrentPadding` obtains queued endpoint frames;
 2. writable frames are `bufferFrames - paddingFrames` and must remain within
@@ -146,7 +150,10 @@ network data. For each render event:
    zero-fills a short suffix, and returns to prebuffering after underflow;
 6. `GetBuffer`/`ReleaseBuffer` are always paired; non-silent bytes are copied
    directly to the native pointer, while a wholly silent range uses
-   `AUDCLNT_BUFFERFLAGS_SILENT`.
+   `AUDCLNT_BUFFERFLAGS_SILENT`. If pointer validation or copying fails after
+   `GetBuffer`, `ReleaseBuffer` also uses the silent flag so partially written or
+   undefined bytes cannot be rendered; a release failure is preserved as a
+   suppressed failure.
 
 Normal render events reuse the renderer fill array, JNA by-reference storage,
 native-pointer view, preboxed frame arguments, cached vtable functions, and
@@ -175,9 +182,11 @@ metrics `FAILED` and invokes the failure listener. `SessionManager` hands this
 callback to the owning Channel EventLoop, transitions the accepted Session to
 `FAILED`, removes it, and closes the Channel.
 
-`stop()` is idempotent and non-blocking. It records the request and signals the
-published stop event. The renderer thread performs native stop and close, then
-completes its shared termination future. The application/server boundary may
+`stop()` is idempotent and non-blocking. It records the request before signalling
+the published stop event. The renderer thread performs native stop and close,
+then completes its shared termination future. If signalling fails, the finite
+native wait observes that recorded request within at most one second. The signal
+failure remains the renderer failure reason. The application/server boundary may
 await termination; EventLoop paths never join it.
 
 ## 8. Buffer and latency posture

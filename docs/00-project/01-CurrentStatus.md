@@ -1,6 +1,6 @@
 # AudioBridge 当前状态
 
-> 更新日期：2026-07-30
+> 更新日期：2026-08-03
 > 当前分支：`feature/wasapi-output`
 > M8 基线：提交 `4fc1ac7d77b77bab0db78d7eacfcfc111eb16189`
 > final-fix 起点：提交 `5bdf47e407ab5422959cdd3c2f61bb8fa9b2e652`
@@ -72,6 +72,15 @@ handle 清理路径，但不构成 OS-wide leak proof。
   GetBuffer 与 ReleaseBuffer 均必须各自精确等于 40000。
 - `Win32WaitSet` 拥有的 native HANDLE-array memory 已纳入 acquisition/reverse-cleanup
   合同和文档。
+- `WaitForMultipleObjects` 使用固定 1 秒超时；正常 timeout 在 stream 内继续等待，
+  `SetEvent` 失败时 renderer 会在下一次 timeout 观察到预先记录的 stop request，确保
+  termination 有界完成并保留 signal failure。
+- `GetBuffer` 成功后若 native pointer 校验或 PCM copy 失败，`ReleaseBuffer` 强制使用
+  `AUDCLNT_BUFFERFLAGS_SILENT`，避免提交未定义或部分写入的音频；release failure 仍作为
+  suppressed failure 保留。
+- 新增 `Win32WaitSetTest`、`JnaWasapiStreamFailureTest`，并把 renderer stop-signal
+  regression 改为只调用一次 `stop()`；覆盖 finite wait、`SetEvent` failure 后有界退出与
+  invalid native buffer 的 silent release。
 
 本轮 fresh 验证结果：
 
@@ -79,7 +88,7 @@ handle 清理路径，但不构成 OS-wide leak proof。
 |---|---|
 | `.\gradlew.bat clean build --rerun-tasks` | PASS，exit 0，`BUILD SUCCESSFUL` |
 | `.\gradlew.bat :protocol:test --rerun-tasks` | PASS，28/28 |
-| `.\gradlew.bat :desktop-app:test --rerun-tasks` | PASS，198/198 |
+| `.\gradlew.bat :desktop-app:test --rerun-tasks` | PASS，201/201，27 suites，0 skipped |
 | `.\gradlew.bat :desktop-app:wasapiIntegrationTest --rerun-tasks` | **FAIL**，2/2 tests 均在 native write 前由 `GetSharedModeEnginePeriod` 返回 HRESULT `0x88890008`；0 skipped |
 | `.\gradlew.bat ':desktop-app:desktopExtendedTest' '-Daudiobridge.extendedDurationMinutes=1' '--rerun-tasks'` | PASS，elapsed 60007 ms |
 

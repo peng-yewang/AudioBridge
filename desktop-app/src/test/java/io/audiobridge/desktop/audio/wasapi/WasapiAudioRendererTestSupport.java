@@ -148,6 +148,7 @@ final class WasapiAudioRendererTestSupport {
         private volatile RuntimeException stopFailure;
         private volatile RuntimeException closeFailure;
         private volatile boolean closed;
+        private volatile boolean stopRequested;
 
         FakeWasapiStream(WasapiStreamInfo info) {
             this.info = Objects.requireNonNull(info);
@@ -179,12 +180,20 @@ final class WasapiAudioRendererTestSupport {
         public WasapiWaitResult awaitEvent() {
             record(Call.AWAIT);
             awaitEntered.countDown();
-            Event event;
-            try {
-                event = events.take();
-            } catch(InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Strict fake await was unexpectedly interrupted", interrupted);
+            Event event = null;
+            while(event == null) {
+                try {
+                    event = events.poll(100, TimeUnit.MILLISECONDS);
+                } catch(InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(
+                            "Strict fake await was unexpectedly interrupted",
+                            interrupted
+                    );
+                }
+                if(event == null && stopRequested) {
+                    return WasapiWaitResult.STOP_REQUESTED;
+                }
             }
             currentEvent = event;
             if(event.waitFailure() != null) {
@@ -237,6 +246,7 @@ final class WasapiAudioRendererTestSupport {
                 throw new AssertionError("signalStop called after close");
             }
             signalStopCount.incrementAndGet();
+            stopRequested = true;
             RuntimeException failure = nextSignalStopFailure.getAndSet(null);
             if(failure != null) {
                 throw failure;

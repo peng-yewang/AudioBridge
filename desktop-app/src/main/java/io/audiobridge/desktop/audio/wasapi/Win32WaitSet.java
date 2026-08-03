@@ -14,6 +14,8 @@ import java.util.Objects;
  * A fixed Windows handle set whose native call shape is prepared outside the render loop.
  */
 final class Win32WaitSet implements AutoCloseable {
+    static final int WAIT_TIMEOUT_MILLIS = 1_000;
+
     private static final NativeLibrary KERNEL32 = NativeLibrary.getInstance("kernel32");
     private static final Function WAIT_FOR_MULTIPLE_OBJECTS = KERNEL32.getFunction(
             "WaitForMultipleObjects",
@@ -41,7 +43,7 @@ final class Win32WaitSet implements AutoCloseable {
                 Integer.valueOf(2),
                 nativeHandles,
                 Integer.valueOf(0),
-                Integer.valueOf(WinBase.INFINITE)
+                Integer.valueOf(WAIT_TIMEOUT_MILLIS)
         };
     }
 
