@@ -1,6 +1,10 @@
 package io.audiobridge.desktop.network;
 
 import io.audiobridge.desktop.audio.renderer.ControllableAudioRenderer;
+import io.audiobridge.desktop.audio.renderer.DiscardingPcmOutput;
+import io.audiobridge.desktop.audio.renderer.JitterSource;
+import io.audiobridge.desktop.audio.renderer.RendererConfig;
+import io.audiobridge.desktop.audio.renderer.SimulatedAudioRenderer;
 import io.audiobridge.desktop.session.SessionManager;
 import org.junit.jupiter.api.Test;
 
@@ -58,7 +62,7 @@ class AudioServerTest {
 
     @Test
     void startsOnAnEphemeralPortAcceptsAClientAndStopsSynchronously() throws Exception {
-        SessionManager sessions = new SessionManager();
+        SessionManager sessions = simulatedSessions();
         AudioServer server = new AudioServer(sessions, 0);
 
         server.start();
@@ -85,7 +89,7 @@ class AudioServerTest {
     @Test
     void rollsBackLifecycleWhenPortBindingFails() throws IOException {
         try (ServerSocket blocker = new ServerSocket(0)) {
-            AudioServer server = new AudioServer(new SessionManager(), blocker.getLocalPort());
+            AudioServer server = new AudioServer(simulatedSessions(), blocker.getLocalPort());
 
             assertThrows(IllegalStateException.class, server::start);
             assertFalse(server.isRunning());
@@ -100,5 +104,18 @@ class AudioServerTest {
             Thread.sleep(10);
         }
         assertTrue(condition.getAsBoolean(), "Condition was not met before timeout");
+    }
+
+    private static SessionManager simulatedSessions() {
+        return new SessionManager((sessionId, pipeline, failureListener) ->
+                new SimulatedAudioRenderer(
+                        sessionId,
+                        pipeline,
+                        RendererConfig.stableDefault(),
+                        new DiscardingPcmOutput(),
+                        JitterSource.none(),
+                        failureListener
+                )
+        );
     }
 }

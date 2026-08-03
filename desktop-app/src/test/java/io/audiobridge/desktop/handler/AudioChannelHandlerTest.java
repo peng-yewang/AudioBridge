@@ -1,6 +1,10 @@
 package io.audiobridge.desktop.handler;
 
 import io.audiobridge.desktop.audio.renderer.ControllableAudioRenderer;
+import io.audiobridge.desktop.audio.renderer.DiscardingPcmOutput;
+import io.audiobridge.desktop.audio.renderer.JitterSource;
+import io.audiobridge.desktop.audio.renderer.RendererConfig;
+import io.audiobridge.desktop.audio.renderer.SimulatedAudioRenderer;
 import io.audiobridge.desktop.session.AudioSession;
 import io.audiobridge.desktop.session.SessionManager;
 import io.audiobridge.desktop.session.SessionState;
@@ -16,17 +20,29 @@ import io.audiobridge.protocol.message.HandshakeResponseStatus;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.DefaultChannelPromise;
+import io.netty.channel.EventLoop;
+import io.netty.util.concurrent.EventExecutor;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.CorruptedFrameException;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -36,12 +52,205 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AudioChannelHandlerTest {
 
     @Test
-    void validHandshakeEmitsAcceptedResponseAndSequencesDuplicateRejection() {
-        SessionManager manager = new SessionManager();
+    void acceptedResponseWaitsForRendererReadiness() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = pendingManager(renderer);
         EmbeddedChannel channel = channel(manager, () -> 99L);
         AudioSession session = manager.find(channel.id()).orElseThrow();
 
         channel.writeInbound(new HandshakePacket(41L, 42L, 48_000, (byte) 2, (byte) 16));
+        channel.runPendingTasks();
+
+        assertNull(channel.readOutbound());
+        assertEquals(SessionState.NEGOTIATING, session.state());
+
+        renderer.completeStart();
+        channel.runPendingTasks();
+
+        HandshakeResponsePacket response = assertInstanceOf(
+                HandshakeResponsePacket.class,
+                channel.readOutbound()
+        );
+        assertEquals(HandshakeResponseStatus.ACCEPTED, response.status());
+        assertTrue(channel.isOpen());
+        channel.close();
+        renderer.completeTermination();
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void rendererReadinessFailureEmitsServerErrorThenCloses() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        EmbeddedChannel channel = channel(pendingManager(renderer));
+
+        channel.writeInbound(handshake(48_000, 2, 16));
+        channel.runPendingTasks();
+        renderer.failStart(new IllegalStateException("renderer start failed"));
+        channel.runPendingTasks();
+
+        HandshakeResponsePacket response = assertInstanceOf(
+                HandshakeResponsePacket.class,
+                channel.readOutbound()
+        );
+        assertEquals(HandshakeResponseStatus.SERVER_ERROR, response.status());
+        assertFalse(channel.isOpen());
+        renderer.completeTermination();
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void synchronousThreadStartFailureWritesServerErrorBeforeClosing() {
+        IllegalStateException startFailure = new IllegalStateException("thread start failed");
+        SessionManager manager = new SessionManager((sessionId, pipeline, failureListener) ->
+                new SimulatedAudioRenderer(
+                        sessionId,
+                        pipeline,
+                        RendererConfig.stableDefault(),
+                        new DiscardingPcmOutput(),
+                        JitterSource.none(),
+                        failureListener,
+                        thread -> {
+                            throw startFailure;
+                        }
+                )
+        );
+        EmbeddedChannel channel = channel(manager, () -> 99L);
+
+        channel.writeInbound(handshake(48_000, 2, 16));
+        channel.runPendingTasks();
+
+        HandshakeResponsePacket response = assertInstanceOf(
+                HandshakeResponsePacket.class,
+                channel.readOutbound()
+        );
+        assertAll(
+                () -> assertEquals(HandshakeResponseStatus.SERVER_ERROR, response.status()),
+                () -> assertFalse(channel.isOpen()),
+                () -> assertEquals(0, manager.size())
+        );
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void duplicateHandshakeWhileReadinessIsPendingEmitsInvalidState() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        EmbeddedChannel channel = channel(pendingManager(renderer));
+
+        channel.writeInbound(handshake(48_000, 2, 16));
+        assertNull(channel.readOutbound());
+        channel.writeInbound(new HandshakePacket(51L, 52L, 48_000, (byte) 2, (byte) 16));
+
+        HandshakeResponsePacket response = assertInstanceOf(
+                HandshakeResponsePacket.class,
+                channel.readOutbound()
+        );
+        assertEquals(HandshakeResponseStatus.INVALID_STATE, response.status());
+        renderer.completeStart();
+        channel.runPendingTasks();
+        assertNull(channel.readOutbound());
+        renderer.completeTermination();
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void audioWhileReadinessIsPendingClosesTheChannelAsAProtocolFailure() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        EmbeddedChannel channel = channel(pendingManager(renderer));
+
+        channel.writeInbound(handshake(48_000, 2, 16));
+        channel.writeInbound(audio(48_000, 2, new byte[4]));
+        channel.runPendingTasks();
+
+        assertFalse(channel.isOpen());
+        assertNull(channel.readOutbound());
+        renderer.completeTermination();
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void readinessCompletedOffEventLoopWaitsForTheEventLoopToWriteResponse() throws Exception {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = pendingManager(renderer);
+        EmbeddedChannel channel = channel(manager);
+
+        channel.writeInbound(handshake(48_000, 2, 16));
+        CompletableFuture<Void> completed = CompletableFuture.runAsync(renderer::completeStart);
+        completed.get();
+
+        assertNull(channel.readOutbound());
+        assertEquals(SessionState.NEGOTIATING, manager.find(channel.id()).orElseThrow().state());
+        channel.runPendingTasks();
+        assertEquals(HandshakeResponseStatus.ACCEPTED, assertInstanceOf(
+                HandshakeResponsePacket.class,
+                channel.readOutbound()
+        ).status());
+        channel.close();
+        renderer.completeTermination();
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void channelCloseBeforeRendererReadinessProducesNoResponse() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        EmbeddedChannel channel = channel(pendingManager(renderer));
+
+        channel.writeInbound(handshake(48_000, 2, 16));
+        channel.close();
+        renderer.completeStart();
+        channel.runPendingTasks();
+
+        assertNull(channel.readOutbound());
+        renderer.completeTermination();
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void rejectedReadinessCompletionSchedulingFailsAndClosesTheSession() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = pendingManager(renderer);
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        AudioSession session = manager.open(boundary.channel());
+        AudioChannelHandler handler = new AudioChannelHandler(manager, () -> 99L);
+        AtomicInteger responseWrites = new AtomicInteger();
+        IllegalArgumentException closeFailure = new IllegalArgumentException("close failed");
+
+        handler.channelRead0(
+                rejectedSchedulingContext(boundary.channel(), responseWrites),
+                handshake(48_000, 2, 16)
+        );
+        renderer.completeStart();
+        CompletableFuture<Void> shutdown = manager.closeAll();
+
+        assertAll(
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertEquals(0, manager.size()),
+                () -> assertEquals(0, responseWrites.get()),
+                () -> assertEquals(1, boundary.closeCount()),
+                () -> assertFalse(shutdown.isDone())
+        );
+        renderer.completeTermination();
+        assertFalse(shutdown.isDone());
+        boundary.failClose(closeFailure);
+        CompletionException completion = org.junit.jupiter.api.Assertions.assertThrows(
+                CompletionException.class,
+                shutdown::join
+        );
+        Throwable aggregate = completion.getCause();
+        assertTrue(
+                aggregate == closeFailure
+                        || List.of(aggregate.getSuppressed()).contains(closeFailure)
+        );
+        boundary.finishAndReleaseAll();
+    }
+
+    @Test
+    void validHandshakeEmitsAcceptedResponseAndSequencesDuplicateRejection() {
+        SessionManager manager = simulatedManager();
+        EmbeddedChannel channel = channel(manager, () -> 99L);
+        AudioSession session = manager.find(channel.id()).orElseThrow();
+
+        channel.writeInbound(new HandshakePacket(41L, 42L, 48_000, (byte) 2, (byte) 16));
+        channel.runPendingTasks();
 
         HandshakeResponsePacket accepted = assertInstanceOf(
                 HandshakeResponsePacket.class,
@@ -71,7 +280,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void incompatibleHandshakeEmitsCanonicalUnsupportedFormatResponse() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager, () -> 99L);
 
         channel.writeInbound(new HandshakePacket(7L, 8L, 44_100, (byte) 2, (byte) 16));
@@ -93,6 +302,7 @@ class AudioChannelHandlerTest {
         EmbeddedChannel channel = channel(manager, () -> 99L);
 
         channel.writeInbound(handshake(48_000, 2, 16));
+        channel.runPendingTasks();
 
         HandshakeResponsePacket response = assertInstanceOf(
                 HandshakeResponsePacket.class,
@@ -144,6 +354,8 @@ class AudioChannelHandlerTest {
         AudioSession session = manager.find(channel.id()).orElseThrow();
 
         channel.writeInbound(handshake(48_000, 2, 16));
+        renderer.completeStart();
+        channel.runPendingTasks();
         writeControl.fail(new IllegalStateException("asynchronous write failed"));
         channel.runPendingTasks();
 
@@ -167,6 +379,8 @@ class AudioChannelHandlerTest {
         ChannelHandlerContext context = synchronousWriteFailureContext(channel);
 
         assertDoesNotThrow(() -> handler.channelRead0(context, handshake(48_000, 2, 16)));
+        renderer.completeStart();
+        channel.runPendingTasks();
 
         assertFalse(channel.isOpen());
         assertEquals(SessionState.FAILED, session.state());
@@ -180,11 +394,12 @@ class AudioChannelHandlerTest {
 
     @Test
     void channelLifecycleCreatesRoutesAndRemovesSession() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager);
         AudioSession session = manager.find(channel.id()).orElseThrow();
 
         channel.writeInbound(handshake(48_000, 2, 16));
+        channel.runPendingTasks();
         assertEquals(SessionState.READY, session.state());
         channel.writeInbound(audio(48_000, 2, new byte[4]));
         assertEquals(SessionState.STREAMING, session.state());
@@ -198,7 +413,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void closesAndFailsChannelForAudioBeforeHandshake() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager);
         AudioSession session = manager.find(channel.id()).orElseThrow();
 
@@ -214,10 +429,11 @@ class AudioChannelHandlerTest {
 
     @Test
     void heartbeatAndLegalUnsupportedControlKeepReadyConnectionOpen() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager);
         AudioSession session = manager.find(channel.id()).orElseThrow();
         channel.writeInbound(handshake(48_000, 2, 16));
+        channel.runPendingTasks();
         channel.readOutbound();
 
         channel.writeInbound(new HeartbeatPacket(2, 3));
@@ -236,7 +452,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void legalControlBeforeHandshakeClosesAsIllegalState() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager);
         AudioSession session = manager.find(channel.id()).orElseThrow();
 
@@ -255,7 +471,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void decoderFailureFailsRemovesAndClosesTheSession() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager);
         AudioSession session = manager.find(channel.id()).orElseThrow();
 
@@ -271,7 +487,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void invalidProtocolVersionClosesWithoutWritingResponseBytes() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = new EmbeddedChannel(
                 new PacketDecoder(),
                 new PacketEncoder(),
@@ -295,7 +511,7 @@ class AudioChannelHandlerTest {
 
     @Test
     void inboundHandshakeResponseClosesWithoutSendingAnotherResponse() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = simulatedManager();
         EmbeddedChannel channel = channel(manager, () -> 99L);
 
         channel.writeInbound(new HandshakeResponsePacket(
@@ -321,6 +537,24 @@ class AudioChannelHandlerTest {
     }
 
     private static SessionManager manager(ControllableAudioRenderer renderer) {
+        renderer.completeStart();
+        return pendingManager(renderer);
+    }
+
+    private static SessionManager simulatedManager() {
+        return new SessionManager((sessionId, pipeline, failureListener) ->
+                new SimulatedAudioRenderer(
+                        sessionId,
+                        pipeline,
+                        RendererConfig.stableDefault(),
+                        new DiscardingPcmOutput(),
+                        JitterSource.none(),
+                        failureListener
+                )
+        );
+    }
+
+    private static SessionManager pendingManager(ControllableAudioRenderer renderer) {
         return new SessionManager((sessionId, pipeline, failureListener) -> {
             renderer.observe(pipeline);
             renderer.attachFailureListener(failureListener);
@@ -336,12 +570,17 @@ class AudioChannelHandlerTest {
         return new EmbeddedChannel(new AudioChannelHandler(manager, timestampMicros));
     }
 
+    private static EmbeddedChannel channel(ControllableAudioRenderer renderer) {
+        return channel(manager(renderer), () -> 99L);
+    }
+
     private static ChannelHandlerContext synchronousWriteFailureContext(EmbeddedChannel channel) {
         return (ChannelHandlerContext) Proxy.newProxyInstance(
                 AudioChannelHandlerTest.class.getClassLoader(),
                 new Class<?>[] { ChannelHandlerContext.class },
                 (proxy, method, arguments) -> switch(method.getName()) {
                     case "channel" -> channel;
+                    case "executor" -> channel.eventLoop();
                     case "writeAndFlush" -> throw new IllegalStateException("synchronous write failed");
                     case "close" -> channel.close();
                     case "toString" -> "synchronousWriteFailureContext";
@@ -350,6 +589,89 @@ class AudioChannelHandlerTest {
                     default -> throw new UnsupportedOperationException(method.getName());
                 }
         );
+    }
+
+    private static ChannelHandlerContext rejectedSchedulingContext(
+            Channel channel,
+            AtomicInteger responseWrites
+    ) {
+        EventExecutor rejected = (EventExecutor) Proxy.newProxyInstance(
+                AudioChannelHandlerTest.class.getClassLoader(),
+                new Class<?>[] { EventExecutor.class },
+                (proxy, method, arguments) -> {
+                    if(method.getName().equals("execute")) {
+                        throw new RejectedExecutionException("event loop is shut down");
+                    }
+                    if(method.getName().equals("toString")) {
+                        return "rejectedEventExecutor";
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                }
+        );
+        return (ChannelHandlerContext) Proxy.newProxyInstance(
+                AudioChannelHandlerTest.class.getClassLoader(),
+                new Class<?>[] { ChannelHandlerContext.class },
+                (proxy, method, arguments) -> switch(method.getName()) {
+                    case "channel" -> channel;
+                    case "executor" -> rejected;
+                    case "writeAndFlush" -> {
+                        responseWrites.incrementAndGet();
+                        yield channel.newSucceededFuture();
+                    }
+                    case "close" -> channel.close();
+                    case "toString" -> "rejectedSchedulingContext";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == arguments[0];
+                    default -> throw new UnsupportedOperationException(method.getName());
+                }
+        );
+    }
+
+    private static final class ControllableCloseChannel {
+        private final EmbeddedChannel delegate = new EmbeddedChannel();
+        private final AtomicInteger closeCount = new AtomicInteger();
+        private final AtomicReference<DefaultChannelPromise> closeFutureReference =
+                new AtomicReference<>();
+        private final DefaultChannelPromise closeFuture;
+        private final Channel channel = (Channel) Proxy.newProxyInstance(
+                AudioChannelHandlerTest.class.getClassLoader(),
+                new Class<?>[] { Channel.class },
+                (proxy, method, arguments) -> {
+                    if(method.getName().equals("close") && method.getParameterCount() == 0) {
+                        closeCount.incrementAndGet();
+                        return closeFutureReference.get();
+                    }
+                    if(method.getName().equals("eventLoop")) {
+                        return delegate.eventLoop();
+                    }
+                    try {
+                        return method.invoke(delegate, arguments);
+                    } catch(InvocationTargetException invocationFailure) {
+                        throw invocationFailure.getCause();
+                    }
+                }
+        );
+
+        private ControllableCloseChannel() {
+            closeFuture = new DefaultChannelPromise(channel, delegate.eventLoop());
+            closeFutureReference.set(closeFuture);
+        }
+
+        private Channel channel() {
+            return channel;
+        }
+
+        private int closeCount() {
+            return closeCount.get();
+        }
+
+        private void failClose(Throwable failure) {
+            closeFuture.tryFailure(failure);
+        }
+
+        private void finishAndReleaseAll() {
+            delegate.finishAndReleaseAll();
+        }
     }
 
     private static HandshakePacket handshake(int sampleRate, int channels, int bitDepth) {

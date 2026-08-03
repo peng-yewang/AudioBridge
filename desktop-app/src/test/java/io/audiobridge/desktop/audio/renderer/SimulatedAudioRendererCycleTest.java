@@ -33,6 +33,27 @@ class SimulatedAudioRendererCycleTest {
     }
 
     @Test
+    void simulatedMetricsIdentifyTheBackendAndFixedEndpointShape() {
+        RendererConfig config = new RendererConfig(480, 480, true, 1_000_000L);
+        SimulatedAudioRenderer renderer = new SimulatedAudioRenderer(
+                "metric-backend",
+                pipeline(),
+                config,
+                new DiscardingPcmOutput(),
+                JitterSource.none(),
+                ignored -> {}
+        );
+
+        RendererMetrics metrics = renderer.metrics();
+
+        assertAll(
+                () -> assertEquals(RendererBackend.SIMULATED, metrics.backend()),
+                () -> assertEquals(480, metrics.enginePeriodFrames()),
+                () -> assertEquals(480, metrics.endpointBufferFrames())
+        );
+    }
+
+    @Test
     void shortReadZeroFillsSuffixAndReentersPrebuffering() {
         Fixture fixture = fixture(new RendererConfig(480, 480, true, 1_000_000L));
         fixture.pipeline().start();

@@ -6,31 +6,42 @@ public final class SessionRouteResult {
     private static final SessionRouteResult NO_RESPONSE =
             new SessionRouteResult(null);
 
-    private final HandshakeDecision handshakeDecision;
+    private final HandshakeProgress handshakeProgress;
 
-    private SessionRouteResult(HandshakeDecision handshakeDecision) {
-        this.handshakeDecision = handshakeDecision;
+    private SessionRouteResult(HandshakeProgress handshakeProgress) {
+        this.handshakeProgress = handshakeProgress;
     }
 
     public static SessionRouteResult noResponse() {
         return NO_RESPONSE;
     }
 
-    public static SessionRouteResult handshake(HandshakeDecision decision) {
+    public static SessionRouteResult handshake(HandshakeProgress progress) {
         return new SessionRouteResult(Objects.requireNonNull(
-                decision,
-                "Handshake decision must not be null"
+                progress,
+                "Handshake progress must not be null"
         ));
     }
 
     public boolean hasHandshakeDecision() {
-        return handshakeDecision != null;
+        return handshakeProgress instanceof HandshakeDecision;
+    }
+
+    public boolean hasPendingHandshake() {
+        return handshakeProgress instanceof PendingHandshake;
     }
 
     public HandshakeDecision handshakeDecision() {
-        if(handshakeDecision == null) {
+        if(!(handshakeProgress instanceof HandshakeDecision decision)) {
             throw new IllegalStateException("Route result has no handshake decision");
         }
-        return handshakeDecision;
+        return decision;
+    }
+
+    public PendingHandshake pendingHandshake() {
+        if(!(handshakeProgress instanceof PendingHandshake pending)) {
+            throw new IllegalStateException("Route result has no pending handshake");
+        }
+        return pending;
     }
 }

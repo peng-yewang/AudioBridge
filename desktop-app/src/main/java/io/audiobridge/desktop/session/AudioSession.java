@@ -10,11 +10,15 @@ import io.audiobridge.protocol.message.HandshakeResponseStatus;
 import io.audiobridge.protocol.message.HeartbeatPacket;
 
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 public final class AudioSession {
+    private static final long NO_PENDING_HANDSHAKE = Long.MIN_VALUE;
     private static final System.Logger LOGGER =
             System.getLogger(AudioSession.class.getName());
 
@@ -34,6 +38,7 @@ public final class AudioSession {
     private volatile SessionState state = SessionState.CONNECTED;
     private volatile long lastActivityNanos;
     private volatile String failureReason;
+    private long pendingHandshakeSequence = NO_PENDING_HANDSHAKE;
 
     public AudioSession(
             String sessionId,
@@ -65,7 +70,7 @@ public final class AudioSession {
         return pipeline;
     }
 
-    public HandshakeDecision onHandshake(HandshakePacket packet) {
+    public synchronized HandshakeProgress onHandshake(HandshakePacket packet) {
         Objects.requireNonNull(packet, "Handshake packet must not be null");
         handshakePacketCount.incrementAndGet();
         touch();
@@ -93,14 +98,41 @@ public final class AudioSession {
             failPipeline("Failed to start audio pipeline", e);
             return new HandshakeDecision(requestSequence, HandshakeResponseStatus.SERVER_ERROR);
         }
+        CompletableFuture<Void> readiness;
         try {
-            renderer.start();
+            readiness = Objects.requireNonNull(
+                    renderer.start(),
+                    "Audio renderer readiness must not be null"
+            );
         } catch(RuntimeException e) {
             failPipeline("Failed to start audio renderer", e);
             return new HandshakeDecision(requestSequence, HandshakeResponseStatus.SERVER_ERROR);
         }
+        pendingHandshakeSequence = requestSequence;
+        return new PendingHandshake(requestSequence, readiness);
+    }
+
+    public synchronized Optional<HandshakeDecision> completeHandshake(
+            long requestSequence,
+            Throwable failure
+    ) {
+        if(state != SessionState.NEGOTIATING
+                || pendingHandshakeSequence != requestSequence) {
+            return Optional.empty();
+        }
+        pendingHandshakeSequence = NO_PENDING_HANDSHAKE;
+        if(failure != null) {
+            failPipeline("Failed to start audio renderer", unwrap(failure));
+            return Optional.of(new HandshakeDecision(
+                    requestSequence,
+                    HandshakeResponseStatus.SERVER_ERROR
+            ));
+        }
         transition(SessionEvent.HANDSHAKE_ACCEPTED);
-        return new HandshakeDecision(requestSequence, HandshakeResponseStatus.ACCEPTED);
+        return Optional.of(new HandshakeDecision(
+                requestSequence,
+                HandshakeResponseStatus.ACCEPTED
+        ));
     }
 
     public void onAudio(AudioPacket packet) {
@@ -258,6 +290,15 @@ public final class AudioSession {
         } finally {
             pipeline.stop();
         }
+    }
+
+    private static Throwable unwrap(Throwable failure) {
+        Throwable unwrapped = failure;
+        while((unwrapped instanceof CompletionException || unwrapped instanceof ExecutionException)
+                && unwrapped.getCause() != null) {
+            unwrapped = unwrapped.getCause();
+        }
+        return unwrapped;
     }
 
     private void touch() {

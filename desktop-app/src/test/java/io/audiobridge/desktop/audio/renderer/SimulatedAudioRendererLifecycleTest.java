@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -68,26 +70,66 @@ class SimulatedAudioRendererLifecycleTest {
     }
 
     @Test
-    void stopBeforeStartCompletesTheSharedFutureAndMovesDirectlyToStopped() {
+    void synchronousThreadStartFailureCompletesReadinessWithoutReportingRuntimeFailure() {
+        IllegalStateException failure = new IllegalStateException("thread start failed");
+        List<Throwable> reportedFailures = new CopyOnWriteArrayList<>();
+        SimulatedAudioRenderer renderer = renderer(
+                "thread-start-failure",
+                new ManualClock(0L),
+                new ControlledWaitStrategy(),
+                JitterSource.none(),
+                new DiscardingPcmOutput(),
+                reportedFailures::add,
+                thread -> {
+                    throw failure;
+                }
+        );
+
+        CompletableFuture<Void> readiness = renderer.start();
+
+        java.util.concurrent.CompletionException completion = assertThrows(
+                java.util.concurrent.CompletionException.class,
+                readiness::join
+        );
+        assertAll(
+                () -> assertSame(failure, completion.getCause()),
+                () -> assertTrue(renderer.termination().isDone()),
+                () -> assertEquals(RendererState.FAILED, renderer.metrics().state()),
+                () -> assertFalse(renderer.metrics().threadAlive()),
+                () -> assertTrue(reportedFailures.isEmpty())
+        );
+    }
+
+    @Test
+    void stopBeforeStartCancelsSharedReadinessAndMovesDirectlyToStopped() {
+        List<Throwable> reportedFailures = new CopyOnWriteArrayList<>();
         SimulatedAudioRenderer renderer = renderer(
                 "never-started",
                 new ManualClock(7L),
                 new ControlledWaitStrategy(),
                 JitterSource.none(),
                 new DiscardingPcmOutput(),
-                ignored -> {}
+                reportedFailures::add
         );
 
         CompletableFuture<Void> termination = renderer.termination();
         CompletableFuture<Void> stopped = renderer.stop();
+        CompletableFuture<Void> readiness = renderer.start();
 
         assertAll(
                 () -> assertSame(termination, stopped),
                 () -> assertSame(stopped, renderer.stop()),
+                () -> assertSame(readiness, renderer.start()),
                 () -> assertTrue(stopped.isDone()),
                 () -> assertFalse(stopped.isCompletedExceptionally()),
+                () -> assertTrue(readiness.isDone()),
+                () -> assertThrows(
+                        CancellationException.class,
+                        () -> readiness.get(1, TimeUnit.SECONDS)
+                ),
                 () -> assertEquals(RendererState.STOPPED, renderer.metrics().state()),
-                () -> assertFalse(renderer.metrics().threadAlive())
+                () -> assertFalse(renderer.metrics().threadAlive()),
+                () -> assertTrue(reportedFailures.isEmpty())
         );
     }
 
@@ -391,6 +433,26 @@ class SimulatedAudioRendererLifecycleTest {
             PcmOutput output,
             java.util.function.Consumer<Throwable> failureListener
     ) {
+        return renderer(
+                sessionId,
+                clock,
+                waitStrategy,
+                jitterSource,
+                output,
+                failureListener,
+                Thread::start
+        );
+    }
+
+    private static SimulatedAudioRenderer renderer(
+            String sessionId,
+            RendererClock clock,
+            RenderWaitStrategy waitStrategy,
+            JitterSource jitterSource,
+            PcmOutput output,
+            java.util.function.Consumer<Throwable> failureListener,
+            RenderThreadStarter threadStarter
+    ) {
         AudioPipeline pipeline = new AudioPipeline(PcmAudioFormat.DESKTOP_PCM, 19_200);
         return new SimulatedAudioRenderer(
                 sessionId,
@@ -400,7 +462,8 @@ class SimulatedAudioRendererLifecycleTest {
                 jitterSource,
                 clock,
                 waitStrategy,
-                failureListener
+                failureListener,
+                threadStarter
         );
     }
 

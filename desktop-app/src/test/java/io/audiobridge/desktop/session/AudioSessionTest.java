@@ -21,12 +21,125 @@ import java.util.function.LongSupplier;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AudioSessionTest {
+
+    @Test
+    void acceptedHandshakeWaitsForRendererReadiness() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        AudioSession session = session(renderer);
+
+        HandshakeProgress progress = session.onHandshake(handshake(48000, 2, 16));
+
+        PendingHandshake pending = assertInstanceOf(PendingHandshake.class, progress);
+        assertEquals(SessionState.NEGOTIATING, session.state());
+        renderer.completeStart();
+
+        HandshakeDecision decision = session.completeHandshake(
+                pending.requestSequence(),
+                null
+        ).orElseThrow();
+        assertAll(
+                () -> assertEquals(HandshakeResponseStatus.ACCEPTED, decision.status()),
+                () -> assertEquals(SessionState.READY, session.state())
+        );
+    }
+
+    @Test
+    void rendererReadinessFailureReturnsServerErrorAndStopsComponents() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        AudioSession session = session(renderer);
+        HandshakeProgress progress = session.onHandshake(handshake(48000, 2, 16));
+        PendingHandshake pending = assertInstanceOf(PendingHandshake.class, progress);
+        IllegalStateException failure = new IllegalStateException("renderer start failed");
+
+        renderer.failStart(failure);
+        HandshakeDecision decision = session.completeHandshake(
+                pending.requestSequence(),
+                failure
+        ).orElseThrow();
+
+        assertAll(
+                () -> assertEquals(HandshakeResponseStatus.SERVER_ERROR, decision.status()),
+                () -> assertTrue(decision.closeAfterWrite()),
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertFalse(session.pipeline().metrics().running()),
+                () -> assertEquals(1, renderer.stopCount())
+        );
+    }
+
+    @Test
+    void duplicateHandshakeWhileRendererIsPendingFailsTheSession() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        AudioSession session = session(renderer);
+
+        assertInstanceOf(
+                PendingHandshake.class,
+                session.onHandshake(handshake(48000, 2, 16))
+        );
+        HandshakeDecision duplicate = assertInstanceOf(
+                HandshakeDecision.class,
+                session.onHandshake(handshake(48000, 2, 16))
+        );
+
+        assertAll(
+                () -> assertEquals(HandshakeResponseStatus.INVALID_STATE, duplicate.status()),
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertEquals(1, renderer.startCount())
+        );
+    }
+
+    @Test
+    void audioWhileRendererIsPendingIsAProtocolFailure() {
+        AudioSession session = session(new ControllableAudioRenderer());
+        session.onHandshake(handshake(48000, 2, 16));
+
+        assertThrows(
+                SessionException.class,
+                () -> session.onAudio(audio(1, 1, 48000, 2, new byte[4]))
+        );
+
+        assertEquals(SessionState.FAILED, session.state());
+    }
+
+    @Test
+    void staleHandshakeCompletionDoesNotChangeThePendingSession() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        AudioSession session = session(renderer);
+        PendingHandshake pending = assertInstanceOf(
+                PendingHandshake.class,
+                session.onHandshake(handshake(48000, 2, 16))
+        );
+
+        assertTrue(session.completeHandshake(pending.requestSequence() + 1, null).isEmpty());
+        assertEquals(SessionState.NEGOTIATING, session.state());
+        renderer.completeStart();
+        assertEquals(
+                HandshakeResponseStatus.ACCEPTED,
+                session.completeHandshake(pending.requestSequence(), null)
+                        .orElseThrow()
+                        .status()
+        );
+    }
+
+    @Test
+    void channelInactiveBeforeRendererReadinessIgnoresTheCompletion() {
+        AudioSession session = session(new ControllableAudioRenderer());
+        PendingHandshake pending = assertInstanceOf(
+                PendingHandshake.class,
+                session.onHandshake(handshake(48000, 2, 16))
+        );
+
+        session.onChannelInactive();
+
+        assertTrue(session.completeHandshake(pending.requestSequence(), null).isEmpty());
+        assertEquals(SessionState.CLOSED, session.state());
+    }
 
     @Test
     void concurrentCloseAndPipelineFailureCannotOverwriteFailedState() throws Exception {
@@ -85,7 +198,15 @@ class AudioSessionTest {
                 new MutableTicker(1)
         );
 
-        HandshakeDecision decision = session.onHandshake(handshake(48000, 2, 16));
+        PendingHandshake pending = assertInstanceOf(
+                PendingHandshake.class,
+                session.onHandshake(handshake(48000, 2, 16))
+        );
+        renderer.completeStart();
+        HandshakeDecision decision = session.completeHandshake(
+                pending.requestSequence(),
+                null
+        ).orElseThrow();
 
         assertAll(
                 () -> assertEquals(HandshakeResponseStatus.ACCEPTED, decision.status()),
@@ -103,9 +224,10 @@ class AudioSessionTest {
     @Test
     void rendererStartFailureFailsSessionAndSignalsBothComponentsToStop() {
         AudioPipeline pipeline = pipeline();
+        IllegalStateException startFailure = new IllegalStateException("renderer start failed");
         ControllableAudioRenderer renderer = new ControllableAudioRenderer()
                 .observe(pipeline)
-                .failStartWith(new IllegalStateException("renderer start failed"));
+                .failStartWith(startFailure);
         AudioSession session = new AudioSession(
                 "test-session",
                 pipeline,
@@ -113,7 +235,14 @@ class AudioSessionTest {
                 new MutableTicker(1)
         );
 
-        HandshakeDecision decision = session.onHandshake(handshake(48000, 2, 16));
+        PendingHandshake pending = assertInstanceOf(
+                PendingHandshake.class,
+                session.onHandshake(handshake(48000, 2, 16))
+        );
+        HandshakeDecision decision = session.completeHandshake(
+                pending.requestSequence(),
+                startFailure
+        ).orElseThrow();
 
         assertAll(
                 () -> assertEquals(HandshakeResponseStatus.SERVER_ERROR, decision.status()),
@@ -148,7 +277,7 @@ class AudioSessionTest {
         assertEquals(SessionState.CONNECTED, session.state());
 
         ticker.set(200);
-        session.onHandshake(handshake(48000, 2, 16));
+        acceptHandshake(session);
         assertEquals(SessionState.READY, session.state());
         assertTrue(session.pipeline().metrics().running());
 
@@ -196,9 +325,17 @@ class AudioSessionTest {
     void duplicateHandshakeFailsAnOtherwiseReadySession() {
         ControllableAudioRenderer renderer = new ControllableAudioRenderer();
         AudioSession session = session(renderer);
-        session.onHandshake(handshake(48000, 2, 16));
+        PendingHandshake initial = assertInstanceOf(
+                PendingHandshake.class,
+                session.onHandshake(handshake(48000, 2, 16))
+        );
+        renderer.completeStart();
+        session.completeHandshake(initial.requestSequence(), null).orElseThrow();
 
-        HandshakeDecision decision = session.onHandshake(handshake(48000, 2, 16));
+        HandshakeDecision decision = assertInstanceOf(
+                HandshakeDecision.class,
+                session.onHandshake(handshake(48000, 2, 16))
+        );
 
         assertAll(
                 () -> assertEquals(HandshakeResponseStatus.INVALID_STATE, decision.status()),
@@ -231,7 +368,7 @@ class AudioSessionTest {
         MutableTicker ticker = new MutableTicker(10);
         AudioSession session = session(ticker);
         ticker.set(20);
-        session.onHandshake(handshake(48000, 2, 16));
+        acceptHandshake(session);
 
         ticker.set(30);
         session.onHeartbeat(new HeartbeatPacket(2, 3));
@@ -328,7 +465,10 @@ class AudioSessionTest {
     private static void assertHandshakeRejected(HandshakePacket packet, String reasonFragment) {
         AudioSession session = session(new MutableTicker(1));
 
-        HandshakeDecision decision = session.onHandshake(packet);
+        HandshakeDecision decision = assertInstanceOf(
+                HandshakeDecision.class,
+                session.onHandshake(packet)
+        );
 
         assertAll(
                 () -> assertEquals(HandshakeResponseStatus.UNSUPPORTED_AUDIO_FORMAT, decision.status()),
@@ -343,12 +483,22 @@ class AudioSessionTest {
 
     private static AudioSession readySession() {
         AudioSession session = session(new MutableTicker(1));
-        session.onHandshake(handshake(48000, 2, 16));
+        acceptHandshake(session);
         return session;
     }
 
+    private static void acceptHandshake(AudioSession session) {
+        PendingHandshake pending = assertInstanceOf(
+                PendingHandshake.class,
+                session.onHandshake(handshake(48000, 2, 16))
+        );
+        session.completeHandshake(pending.requestSequence(), null).orElseThrow();
+    }
+
     private static AudioSession session(LongSupplier ticker) {
-        return session(new ControllableAudioRenderer(), ticker);
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        renderer.completeStart();
+        return session(renderer, ticker);
     }
 
     private static AudioSession session(ControllableAudioRenderer renderer) {

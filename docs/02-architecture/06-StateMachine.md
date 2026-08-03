@@ -1,13 +1,11 @@
 # AudioBridge State Machine
 
-> Desktop Audio Core status: session state machine implemented
-> Last updated: 2026-07-28 (handshake response audited)
+> Desktop Session state machine: implemented
+> Last updated: 2026-07-30
 
 ## 1. State ownership
 
-`AudioSession` exclusively owns Desktop connection/session state. Other code
-can observe `state()` and immutable metrics, but no state setter exists. Packet
-handlers call event methods instead of assigning states.
+`AudioSession` exclusively owns Desktop connection/session state:
 
 ```java
 public enum SessionState {
@@ -21,69 +19,87 @@ public enum SessionState {
 }
 ```
 
+Other components call event methods and observe immutable snapshots; there is
+no public state setter.
+
 ## 2. State flow
 
 ```mermaid
 stateDiagram-v2
     [*] --> CONNECTED: channelActive
-    CONNECTED --> NEGOTIATING: HANDSHAKE_RECEIVED
-    NEGOTIATING --> READY: HANDSHAKE_ACCEPTED
-    READY --> STREAMING: first valid AUDIO_RECEIVED
-    STREAMING --> STREAMING: valid AUDIO_RECEIVED
-    CONNECTED --> CLOSING: CLOSE_REQUESTED
-    NEGOTIATING --> CLOSING: CLOSE_REQUESTED
-    READY --> CLOSING: CLOSE_REQUESTED
-    STREAMING --> CLOSING: CLOSE_REQUESTED
-    CLOSING --> CLOSED: CHANNEL_INACTIVE
-    CONNECTED --> FAILED: PROTOCOL_ERROR / PIPELINE_ERROR
-    NEGOTIATING --> FAILED: PROTOCOL_ERROR / PIPELINE_ERROR
-    READY --> FAILED: PROTOCOL_ERROR / PIPELINE_ERROR
-    STREAMING --> FAILED: PROTOCOL_ERROR / PIPELINE_ERROR
+    CONNECTED --> NEGOTIATING: legal HANDSHAKE
+    NEGOTIATING --> READY: native renderer readiness succeeds
+    NEGOTIATING --> FAILED: protocol/pipeline or native startup/readiness error
+    READY --> STREAMING: first valid AUDIO
+    STREAMING --> STREAMING: valid AUDIO
+    CONNECTED --> CLOSING: close requested
+    NEGOTIATING --> CLOSING: close requested
+    READY --> CLOSING: close requested
+    STREAMING --> CLOSING: close requested
+    CLOSING --> CLOSED: channel inactive
+    CONNECTED --> FAILED: protocol/pipeline error
+    READY --> FAILED: protocol/pipeline/runtime renderer error
+    STREAMING --> FAILED: protocol/pipeline/runtime renderer error
 ```
 
-Direct `CHANNEL_INACTIVE` first applies the close-request transition and then
-finishes in `CLOSED`. `FAILED` remains the terminal state after a failed channel
-becomes inactive so the failure reason remains observable.
+Direct `CHANNEL_INACTIVE` first applies close-request semantics and then ends in
+`CLOSED`. A failed channel remains `FAILED` after inactivity so the first
+failure reason remains observable.
 
-## 3. Events and rules
+## 3. Asynchronous handshake readiness
 
-Implemented events include:
+Only the first handshake in `CONNECTED` is legal. Format validation accepts
+only 48000 Hz, two channels, and 16-bit PCM. An unsupported format immediately
+produces `UNSUPPORTED_AUDIO_FORMAT`, transitions to `FAILED`, and closes after
+the response write.
 
-- `HANDSHAKE_RECEIVED`
-- `HANDSHAKE_ACCEPTED`
-- `AUDIO_RECEIVED`
-- `HEARTBEAT_RECEIVED`
-- `CONTROL_IGNORED`
-- `CLOSE_REQUESTED`
-- `CHANNEL_INACTIVE`
-- `PROTOCOL_ERROR`
-- `PIPELINE_ERROR`
+A legal-format handshake starts the Pipeline and renderer, records its request
+sequence, and remains in `NEGOTIATING` with a readiness future. Production
+renderer readiness completes only after the renderer thread has opened,
+primed, and successfully started the native `IAudioClient3` stream. Therefore:
 
-Rules:
+- no handshake response is sent while native start is pending;
+- successful readiness transitions to `READY` and sends `ACCEPTED`;
+- open/prime/start failure transitions to `FAILED`, sends `SERVER_ERROR`, and
+  closes after the response write;
+- a stale readiness completion after close or replacement is ignored.
 
-- Only the first handshake in `CONNECTED` is legal.
-- A decoded version-1 handshake produces a typed decision. `ACCEPTED` transitions
-  to `READY` and is written as a `HANDSHAKE_RESPONSE`; unsupported format,
-  invalid state, and server error enter `FAILED`, stop components, write their
-  response, then close from the write future listener.
-- Malformed and unknown-version frames do not produce a decision or a response:
-  decoder failure closes the channel directly.
-- Audio before `READY`, a repeated handshake, incompatible format, and control
-  in an illegal state are protocol errors.
-- The first valid audio packet changes `READY` to `STREAMING`.
-- Heartbeats update activity for a live session without changing state.
-- A syntactically valid but unsupported control in `READY` or `STREAMING` is
-  warned, counted, and ignored without closing the connection.
-- Decoder-detected malformed control is a protocol error and closes the channel.
-- `CLOSED` and `FAILED` stop the pipeline; repeated cleanup is harmless.
+The future may complete on the renderer thread, but `AudioChannelHandler` posts
+`completeHandshake` and response writing back to the Channel EventLoop.
 
-## 4. Error classification
+## 4. Runtime and protocol failures
 
-Peer ordering/format errors and corrupted frames increment the protocol-error
-metric. Unexpected pipeline/handler failures increment the pipeline-error
-metric. Both store the first clear reason, stop the pipeline, enter `FAILED`,
-and lead the network handler to close the channel.
+- Audio before `READY`, repeated handshake, incompatible audio metadata, and
+  control in an illegal state are protocol failures.
+- The first valid audio packet transitions `READY -> STREAMING`.
+- Heartbeats update activity for a live Session without changing state.
+- A syntactically valid but unsupported control in `READY`/`STREAMING` is
+  counted and ignored.
+- Malformed frames and unknown wire versions fail in the decoder and receive no
+  handshake response.
+- Native failure after `ACCEPTED` is a Pipeline error. The renderer reports it
+  to `SessionManager`, which hands it to the owning EventLoop; the Session moves
+  to `FAILED`, is removed, and its Channel closes. No second handshake response
+  is sent for runtime failure.
 
-Application, reconnection, playback-device, and Android capture state machines
-remain future work and must not be inferred from this implemented Desktop
-session state.
+`CLOSED` and `FAILED` stop the renderer and Pipeline idempotently. Renderer stop
+is asynchronous; application shutdown alone waits for aggregate completion.
+
+## 5. Response policy
+
+| Status | State/result | Channel policy |
+|---|---|---|
+| `ACCEPTED` | Native start committed; `READY` | Keep open; AUDIO may follow. |
+| `UNSUPPORTED_AUDIO_FORMAT` | `FAILED` | Flush response, then close. |
+| `INVALID_STATE` | `FAILED` | Flush response, then close. |
+| `SERVER_ERROR` | Pipeline/native startup failed; `FAILED` | Flush response, then close. |
+
+Decoder failures, outbound response-write failures, and unexpected handler
+failures use fail-and-close cleanup. Network code never calls the native audio
+API directly.
+
+## 6. Deferred state machines
+
+Automatic reconnection, heartbeat timeout/acknowledgement, device selection and
+hot switching, native retry/fallback, JavaFX, Android capture/sending, and UDP
+Discovery remain future work and must not be inferred from this Session state.

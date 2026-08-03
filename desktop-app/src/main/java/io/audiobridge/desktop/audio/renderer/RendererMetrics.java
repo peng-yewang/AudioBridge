@@ -1,8 +1,11 @@
 package io.audiobridge.desktop.audio.renderer;
 
 public record RendererMetrics(
+        RendererBackend backend,
         RendererState state,
         boolean threadAlive,
+        int enginePeriodFrames,
+        int endpointBufferFrames,
         long renderCycleCount,
         long prebufferCycleCount,
         long requestedPcmBytes,

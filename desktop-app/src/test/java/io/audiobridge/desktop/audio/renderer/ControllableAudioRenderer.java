@@ -11,26 +11,23 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 public final class ControllableAudioRenderer implements AudioRenderer {
+    private final CompletableFuture<Void> start = new CompletableFuture<>();
     private final CompletableFuture<Void> termination = new CompletableFuture<>();
     private final CountDownLatch stopSignal = new CountDownLatch(1);
     private final AtomicInteger startCount = new AtomicInteger();
     private final AtomicInteger stopCount = new AtomicInteger();
 
     private volatile Consumer<Throwable> failureListener = ignored -> {};
-    private volatile RuntimeException startFailure;
     private volatile RuntimeException stopFailure;
     private volatile AudioPipeline observedPipeline;
     private volatile boolean pipelineRunningAtStart;
 
     @Override
-    public void start() {
+    public CompletableFuture<Void> start() {
         startCount.incrementAndGet();
         AudioPipeline pipeline = observedPipeline;
         pipelineRunningAtStart = pipeline != null && pipeline.metrics().running();
-        RuntimeException failure = startFailure;
-        if(failure != null) {
-            throw failure;
-        }
+        return start;
     }
 
     @Override
@@ -55,8 +52,11 @@ public final class ControllableAudioRenderer implements AudioRenderer {
                 ? RendererState.STOPPED
                 : startCount.get() == 0 ? RendererState.NEW : RendererState.RUNNING;
         return new RendererMetrics(
+                RendererBackend.SIMULATED,
                 state,
                 false,
+                0,
+                0,
                 0,
                 0,
                 0,
@@ -82,8 +82,19 @@ public final class ControllableAudioRenderer implements AudioRenderer {
     }
 
     public ControllableAudioRenderer failStartWith(RuntimeException failure) {
-        startFailure = Objects.requireNonNull(failure, "Start failure must not be null");
+        failStart(failure);
         return this;
+    }
+
+    public void completeStart() {
+        start.complete(null);
+    }
+
+    public void failStart(Throwable failure) {
+        start.completeExceptionally(Objects.requireNonNull(
+                failure,
+                "Start failure must not be null"
+        ));
     }
 
     public ControllableAudioRenderer failStopWith(RuntimeException failure) {

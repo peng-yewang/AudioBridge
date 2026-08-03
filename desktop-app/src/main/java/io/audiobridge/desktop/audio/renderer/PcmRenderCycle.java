@@ -2,70 +2,44 @@ package io.audiobridge.desktop.audio.renderer;
 
 import io.audiobridge.desktop.audio.pipeline.AudioPipeline;
 
-import java.util.Arrays;
 import java.util.Objects;
 
 final class PcmRenderCycle {
-    private final AudioPipeline pipeline;
     private final PcmOutput output;
-    private final boolean rebufferOnUnderflow;
     private final int periodBytes;
-    private final int prebufferBytes;
     private final byte[] periodBuffer;
+    private final PcmBufferFiller filler;
 
-    private volatile RendererState state = RendererState.NEW;
-    private volatile long renderCycleCount;
-    private volatile long prebufferCycleCount;
-    private volatile long requestedPcmBytes;
-    private volatile long readPcmBytes;
-    private volatile long silenceBytes;
-    private volatile long underflowCount;
-    private volatile long rebufferCount;
-    private volatile int currentBufferBytes;
-    private volatile int minimumBufferBytes = Integer.MAX_VALUE;
-    private volatile int maximumBufferBytes;
-    private volatile long totalBufferBytes;
-    private volatile long bufferSampleCount;
-    private volatile String failureReason;
-
-    PcmRenderCycle(AudioPipeline pipeline, RendererConfig config, PcmOutput output) {
-        this.pipeline = Objects.requireNonNull(pipeline, "Audio pipeline must not be null");
+    PcmRenderCycle(
+            AudioPipeline pipeline,
+            RendererConfig config,
+            PcmOutput output
+    ) {
+        AudioPipeline checkedPipeline = Objects.requireNonNull(
+                pipeline,
+                "Audio pipeline must not be null"
+        );
         RendererConfig checkedConfig = Objects.requireNonNull(
                 config,
                 "Renderer config must not be null"
         );
         this.output = Objects.requireNonNull(output, "PCM output must not be null");
-        checkedConfig.validateFor(this.pipeline.format(), this.pipeline.capacityBytes());
-        rebufferOnUnderflow = checkedConfig.rebufferOnUnderflow();
-        periodBytes = checkedConfig.periodBytes(this.pipeline.format());
-        prebufferBytes = checkedConfig.prebufferBytes(this.pipeline.format());
+        checkedConfig.validateFor(checkedPipeline.format(), checkedPipeline.capacityBytes());
+        periodBytes = checkedConfig.periodBytes(checkedPipeline.format());
         periodBuffer = new byte[periodBytes];
+        filler = new PcmBufferFiller(
+                checkedPipeline,
+                checkedConfig.prebufferFrames(),
+                checkedConfig.rebufferOnUnderflow()
+        );
     }
 
     void begin() {
-        if(state != RendererState.NEW) {
-            throw new IllegalStateException("Render cycle has already begun: " + state);
-        }
-        state = RendererState.PREBUFFERING;
+        filler.begin();
     }
 
     void renderPeriod() {
-        if(state != RendererState.PREBUFFERING && state != RendererState.RUNNING) {
-            throw new IllegalStateException("Cannot render a period while " + state);
-        }
-
-        boolean wasPrebuffering = state == RendererState.PREBUFFERING;
-        int bufferedBeforeRead = pipeline.bufferedBytes();
-        boolean shouldRead = !wasPrebuffering || bufferedBeforeRead >= prebufferBytes;
-        int readBytes = 0;
-        if(shouldRead) {
-            state = RendererState.RUNNING;
-            requestedPcmBytes += periodBytes;
-            readBytes = pipeline.read(periodBuffer, 0, periodBytes);
-        }
-        if(readBytes < periodBytes) {
-            Arrays.fill(periodBuffer, readBytes, periodBytes, (byte) 0);
-        }
+        int readBytes = filler.prepare(periodBuffer, 0, periodBytes);
 
         try {
             output.write(periodBuffer, 0, periodBytes);
@@ -73,97 +47,70 @@ final class PcmRenderCycle {
             fail(failure);
             throw failure;
         }
-
-        renderCycleCount++;
-        readPcmBytes += readBytes;
-        silenceBytes += periodBytes - readBytes;
-        if(!shouldRead) {
-            prebufferCycleCount++;
-        } else if(readBytes < periodBytes) {
-            underflowCount++;
-            if(rebufferOnUnderflow) {
-                state = RendererState.PREBUFFERING;
-                rebufferCount++;
-            }
-        }
-        recordBufferOccupancy(pipeline.bufferedBytes());
+        filler.commit(periodBytes, readBytes);
     }
 
     void markStopping() {
-        if(state != RendererState.STOPPED && state != RendererState.FAILED) {
-            state = RendererState.STOPPING;
-        }
+        filler.markStopping();
     }
 
     void markStopped() {
-        if(state != RendererState.FAILED) {
-            state = RendererState.STOPPED;
-        }
+        filler.markStopped();
     }
 
     void fail(Throwable failure) {
-        Throwable checkedFailure = Objects.requireNonNull(failure, "Failure must not be null");
-        failureReason = checkedFailure.toString();
-        state = RendererState.FAILED;
+        filler.fail(failure);
     }
 
     RendererState state() {
-        return state;
+        return filler.state();
     }
 
     long renderCycleCount() {
-        return renderCycleCount;
+        return filler.renderCycleCount();
     }
 
     long prebufferCycleCount() {
-        return prebufferCycleCount;
+        return filler.prebufferCycleCount();
     }
 
     long requestedPcmBytes() {
-        return requestedPcmBytes;
+        return filler.requestedPcmBytes();
     }
 
     long readPcmBytes() {
-        return readPcmBytes;
+        return filler.readPcmBytes();
     }
 
     long silenceBytes() {
-        return silenceBytes;
+        return filler.silenceBytes();
     }
 
     long underflowCount() {
-        return underflowCount;
+        return filler.underflowCount();
     }
 
     long rebufferCount() {
-        return rebufferCount;
+        return filler.rebufferCount();
     }
 
     int currentBufferBytes() {
-        return currentBufferBytes;
+        return filler.currentBufferBytes();
     }
 
     int minimumBufferBytes() {
-        return bufferSampleCount == 0 ? 0 : minimumBufferBytes;
+        return filler.minimumBufferBytes();
     }
 
     int maximumBufferBytes() {
-        return maximumBufferBytes;
+        return filler.maximumBufferBytes();
     }
 
     double averageBufferBytes() {
-        return bufferSampleCount == 0 ? 0.0 : (double) totalBufferBytes / bufferSampleCount;
+        return filler.averageBufferBytes();
     }
 
     String failureReason() {
-        return failureReason;
-    }
-
-    private void recordBufferOccupancy(int bufferedBytes) {
-        currentBufferBytes = bufferedBytes;
-        minimumBufferBytes = Math.min(minimumBufferBytes, bufferedBytes);
-        maximumBufferBytes = Math.max(maximumBufferBytes, bufferedBytes);
-        totalBufferBytes += bufferedBytes;
-        bufferSampleCount++;
+        return filler.failureReason();
     }
 }

@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -49,8 +50,41 @@ class SessionManagerTest {
     void noResponseHasNoHandshakeDecisionAndGuardsAccessor() {
         SessionRouteResult result = SessionRouteResult.noResponse();
 
+        assertSame(result, SessionRouteResult.noResponse());
         assertFalse(result.hasHandshakeDecision());
+        assertFalse(result.hasPendingHandshake());
         assertThrows(IllegalStateException.class, result::handshakeDecision);
+        assertThrows(IllegalStateException.class, result::pendingHandshake);
+    }
+
+    @Test
+    void managerCompletesOnlyTheMatchingPendingHandshake() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = new SessionManager(factory(renderer));
+        EmbeddedChannel channel = new EmbeddedChannel();
+        AudioSession session = manager.open(channel);
+
+        SessionRouteResult result = manager.route(channel.id(), handshake());
+        PendingHandshake pending = result.pendingHandshake();
+
+        assertTrue(manager.completeHandshake(
+                channel.id(),
+                pending.requestSequence() + 1,
+                null
+        ).isEmpty());
+        assertEquals(SessionState.NEGOTIATING, session.state());
+        renderer.completeStart();
+
+        assertEquals(
+                HandshakeResponseStatus.ACCEPTED,
+                manager.completeHandshake(channel.id(), pending.requestSequence(), null)
+                        .orElseThrow()
+                        .status()
+        );
+        assertEquals(SessionState.READY, session.state());
+        manager.channelInactive(channel.id());
+        renderer.completeTermination();
+        channel.finishAndReleaseAll();
     }
 
     @Test
@@ -138,7 +172,12 @@ class SessionManagerTest {
         AudioSession session = manager.open(channel);
         assertSame(session, manager.find(channel.id()).orElseThrow());
         SessionRouteResult handshakeResult = manager.route(channel.id(), handshake());
-        HandshakeDecision decision = handshakeResult.handshakeDecision();
+        PendingHandshake pending = handshakeResult.pendingHandshake();
+        HandshakeDecision decision = manager.completeHandshake(
+                channel.id(),
+                pending.requestSequence(),
+                null
+        ).orElseThrow();
         assertEquals(HandshakeResponseStatus.ACCEPTED, decision.status());
 
         SessionRouteResult heartbeatResult = manager.route(
@@ -203,7 +242,7 @@ class SessionManagerTest {
         SessionManager manager = new SessionManager(factory(renderer));
         EmbeddedChannel channel = new EmbeddedChannel();
         AudioSession session = manager.open(channel);
-        manager.route(channel.id(), handshake());
+        acceptHandshake(manager, channel);
 
         CompletableFuture<Void> close = manager.closeAll();
         channel.runPendingTasks();
@@ -299,7 +338,7 @@ class SessionManagerTest {
         SessionManager manager = new SessionManager(factory(renderer));
         ControllableCloseChannel boundary = new ControllableCloseChannel();
         AudioSession session = manager.open(boundary.channel());
-        manager.route(boundary.channel().id(), handshake());
+        acceptHandshake(manager, boundary.channel());
         boundary.rejectExecuteWith(schedulingFailure);
 
         CompletableFuture<Void> close = manager.closeAll();
@@ -344,7 +383,7 @@ class SessionManagerTest {
         SessionManager manager = new SessionManager(factory(renderer));
         ControllableCloseChannel boundary = new ControllableCloseChannel();
         AudioSession session = manager.open(boundary.channel());
-        manager.route(boundary.channel().id(), handshake());
+        acceptHandshake(manager, boundary.channel());
         boundary.rejectExecuteWith(schedulingFailure);
 
         try {
@@ -494,7 +533,7 @@ class SessionManagerTest {
         SessionManager manager = new SessionManager(factory(renderer));
         ControllableCloseChannel boundary = new ControllableCloseChannel();
         AudioSession session = manager.open(boundary.channel());
-        manager.route(boundary.channel().id(), handshake());
+        acceptHandshake(manager, boundary.channel());
         CompletableFuture<Void> close = manager.closeAll();
         boundary.runPendingTasks();
         assertEquals(1, boundary.closeCount());
@@ -568,7 +607,7 @@ class SessionManagerTest {
         SessionManager manager = new SessionManager(factory(renderer));
         ControllableCloseChannel boundary = new ControllableCloseChannel();
         AudioSession session = manager.open(boundary.channel());
-        manager.route(boundary.channel().id(), handshake());
+        acceptHandshake(manager, boundary.channel());
 
         renderer.reportFailure(rendererFailure);
         assertDoesNotThrow(boundary::runPendingTasks);
@@ -653,7 +692,7 @@ class SessionManagerTest {
         SessionManager manager = new SessionManager(factory(renderer));
         EmbeddedChannel channel = new EmbeddedChannel();
         manager.open(channel);
-        manager.route(channel.id(), handshake());
+        acceptHandshake(manager, channel);
 
         renderer.reportFailure(rendererFailure);
         channel.runPendingTasks();
@@ -679,8 +718,8 @@ class SessionManagerTest {
         EmbeddedChannel second = new EmbeddedChannel(DefaultChannelId.newInstance());
         AudioSession firstSession = manager.open(first);
         AudioSession secondSession = manager.open(second);
-        manager.route(first.id(), handshake());
-        manager.route(second.id(), handshake());
+        acceptHandshake(manager, first);
+        acceptHandshake(manager, second);
 
         CompletableFuture<Void> firstClose = manager.closeAll();
         first.runPendingTasks();
@@ -708,7 +747,7 @@ class SessionManagerTest {
         SessionManager manager = new SessionManager(factory(renderer));
         EmbeddedChannel channel = new EmbeddedChannel();
         AudioSession session = manager.open(channel);
-        manager.route(channel.id(), handshake());
+        acceptHandshake(manager, channel);
 
         channel.eventLoop().execute(() -> manager.route(channel.id(), audio()));
         CompletableFuture<Void> close = manager.closeAll();
@@ -731,7 +770,7 @@ class SessionManagerTest {
         SessionManager manager = new SessionManager(factory(renderer));
         EmbeddedChannel channel = new EmbeddedChannel();
         AudioSession session = manager.open(channel);
-        manager.route(channel.id(), handshake());
+        acceptHandshake(manager, channel);
 
         manager.channelInactive(channel.id());
         CompletableFuture<Void> close = manager.closeAll();
@@ -915,11 +954,11 @@ class SessionManagerTest {
         SessionManager manager = new SessionManager(factory(removedRenderer, replacementRenderer));
         EmbeddedChannel channel = new EmbeddedChannel();
         AudioSession removed = manager.open(channel);
-        manager.route(channel.id(), handshake());
+        acceptHandshake(manager, channel);
         manager.channelInactive(channel.id());
 
         AudioSession replacement = manager.open(channel);
-        manager.route(channel.id(), handshake());
+        acceptHandshake(manager, channel);
         removedRenderer.reportFailure(lateFailure);
         channel.runPendingTasks();
 
@@ -961,6 +1000,42 @@ class SessionManagerTest {
     }
 
     @Test
+    void abortRemovesSessionStopsComponentsAndObservesFailedClose() {
+        ControllableAudioRenderer renderer = new ControllableAudioRenderer();
+        SessionManager manager = new SessionManager(factory(renderer));
+        ControllableCloseChannel boundary = new ControllableCloseChannel();
+        AudioSession session = manager.open(boundary.channel());
+        IllegalStateException abortFailure = new IllegalStateException("event loop rejected work");
+        IllegalArgumentException closeFailure = new IllegalArgumentException("close failed");
+
+        manager.abort(boundary.channel().id(), abortFailure);
+        CompletableFuture<Void> shutdown = manager.closeAll();
+
+        assertAll(
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertEquals(0, manager.size()),
+                () -> assertEquals(1, renderer.stopCount()),
+                () -> assertEquals(1, boundary.closeCount()),
+                () -> assertFalse(shutdown.isDone())
+        );
+
+        renderer.completeTermination();
+        assertFalse(shutdown.isDone());
+        boundary.failClose(closeFailure);
+
+        CompletionException completion = assertThrows(
+                CompletionException.class,
+                shutdown::join
+        );
+        Throwable aggregate = completion.getCause();
+        assertTrue(
+                aggregate == closeFailure
+                        || List.of(aggregate.getSuppressed()).contains(closeFailure)
+        );
+        boundary.finishAndReleaseAll();
+    }
+
+    @Test
     void rendererFactoryFailureDoesNotPublishPartialSession() {
         SessionManager manager = new SessionManager((sessionId, pipeline, listener) -> {
             throw new IllegalStateException("factory failed");
@@ -975,7 +1050,9 @@ class SessionManagerTest {
 
     @Test
     void missingChannelIdCannotReceivePackets() {
-        SessionManager manager = new SessionManager();
+        SessionManager manager = new SessionManager((sessionId, pipeline, listener) -> {
+            throw new AssertionError("Missing-channel routing must not create a renderer");
+        });
         EmbeddedChannel channel = new EmbeddedChannel();
 
         SessionException error = org.junit.jupiter.api.Assertions.assertThrows(
@@ -995,6 +1072,15 @@ class SessionManagerTest {
         return new AudioPacket(3, 4, 48000, (byte) 2, (short) 20, new byte[4]);
     }
 
+    private static HandshakeDecision acceptHandshake(
+            SessionManager manager,
+            Channel channel
+    ) {
+        PendingHandshake pending = manager.route(channel.id(), handshake()).pendingHandshake();
+        return manager.completeHandshake(channel.id(), pending.requestSequence(), null)
+                .orElseThrow();
+    }
+
     private static AudioRendererFactory factory(ControllableAudioRenderer... renderers) {
         Queue<ControllableAudioRenderer> remaining =
                 new ConcurrentLinkedQueue<>(Arrays.asList(renderers));
@@ -1002,6 +1088,7 @@ class SessionManagerTest {
             ControllableAudioRenderer renderer = remaining.remove();
             renderer.observe(pipeline);
             renderer.attachFailureListener(failureListener);
+            renderer.completeStart();
             return renderer;
         };
     }

@@ -1,560 +1,160 @@
-# AudioBridge Desktop Startup Sequence Design
+# AudioBridge Desktop Startup Sequence
 
-> Version: v1.0
-> Platform: Windows
+> Platform: Windows 10+
 > Runtime: Java 21
+> Current entry point: headless
+> Last updated: 2026-07-30
 
-> This document describes the eventual JavaFX/audio startup sequence. The current entry point starts only the headless Netty server and shutdown hook; see `docs/00-project/01-CurrentStatus.md`.
+## 1. Process startup
 
-
-# 1. Overview
-
-
-This document defines the startup and shutdown lifecycle of AudioBridge Desktop.
-
-
-The goal:
-
-
-- Predictable initialization
-- Safe resource allocation
-- Graceful shutdown
-
-
----
-
-# 2. Startup Architecture
-
-
-Overall startup:
-
-
-```
-
-JVM Start
-
-    |
-
-    v
-
-JavaFX Application
-
-    |
-
-    v
-
-ApplicationContext
-
-    |
-
-    +----------------+
-
-    |                |
-
-    v                v
-
-Audio Engine     Network Server
-
-
-    |
-
-    v
-
-Ready State
-
-
-```
-
-
----
-
-# 3. Startup Sequence
-
+The implemented process startup does not initialize JavaFX or open an audio
+device:
 
 ```mermaid
 sequenceDiagram
+    participant JVM
+    participant APP as AudioBridgeApplication
+    participant CTX as ApplicationContext
+    participant NET as AudioServer
+    participant SM as SessionManager
 
-
-participant JVM
-
-participant APP as Application
-
-participant CTX as Context
-
-participant AUDIO as Audio Engine
-
-participant NET as Netty Server
-
-participant UI as JavaFX UI
-
-
-JVM->>APP: Launch
-
-
-APP->>CTX: Initialize
-
-
-CTX->>CTX: Load Configuration
-
-
-CTX->>AUDIO: Initialize Renderer
-
-
-AUDIO->>AUDIO: Initialize WASAPI
-
-
-CTX->>NET: Start Server
-
-
-NET->>NET: Bind Port
-
-
-CTX->>UI: Create Window
-
-
-UI->>APP: Ready
-
-
+    JVM->>APP: main([optional port])
+    APP->>CTX: construct production WASAPI composition
+    APP->>CTX: initialize()
+    CTX->>SM: create with WasapiAudioRendererFactory
+    CTX->>NET: create server
+    APP->>JVM: register shutdown hook
+    APP->>CTX: start()
+    CTX->>NET: bind TCP port
+    NET-->>APP: listening
 ```
 
-
----
-
-# 4. Initialization Order
-
-
-The order is fixed:
-
-
-```
-
-1. Configuration
-
-2. Logging
-
-3. Event System
-
-4. Audio System
-
-5. Network System
-
-6. UI
-
-
-```
-
-
----
-
-# 5. Configuration Initialization
-
-
-Class:
-
-
-```
-ApplicationConfigLoader
-
-```
-
-
-Responsibilities:
-
-
-- Read application.yml
-- Validate parameters
-- Create configuration object
-
-
-Example:
-
-
-```yaml
-audio:
-  sampleRate: 48000
-  channels: 2
-
-
-network:
-  port: 28766
-
-```
-
-
----
-
-# 6. Logging Initialization
-
-
-Technology:
-
-
-```
-SLF4J
-
-+
-
-Logback
-
-
-```
-
-
-Must initialize before other modules.
-
-
----
-
-# 7. Audio Initialization
-
-
-Sequence:
-
-
-```
-
-Create AudioPipeline
-
-        |
-
-        v
-
-Create Buffer
-
-
-        |
-
-        v
-
-Initialize Renderer
-
-
-        |
-
-        v
-
-Initialize WASAPI
-
-
-```
-
-
----
-
-# 8. Network Initialization
-
-
-Sequence:
-
-
-```
-
-Create AudioServer
-
-
-        |
-
-        v
-
-
-Create Netty Bootstrap
-
-
-        |
-
-        v
-
-
-Bind Port
-
-
-        |
-
-        v
-
-
-Accept Connection
-
-
-```
-
-
----
-
-# 9. UI Initialization
-
-
-JavaFX UI displays:
-
-
-- Connection status
-- Audio device
-- Buffer status
-- Latency
-
-
-UI does not initialize audio.
-
-
----
-
-# 10. Ready State
-
-
-After successful startup:
-
-
-System state:
-
-
-```
-READY
-
-```
-
-
-Meaning:
-
-
-- Network listening
-- Audio engine ready
-- UI available
-
-
----
-
-# 11. Android Connection Flow
-
-
-After startup:
-
-
-```
-
-Android Device
-
-        |
-
-        v
-
-Discovery
-
-
-        |
-
-        v
-
-TCP Connect
-
-
-        |
-
-        v
-
-Handshake
-
-
-        |
-
-        v
-
-Streaming
-
-
-```
-
-
----
-
-# 12. Shutdown Sequence
-
+`ApplicationContext` construction and `initialize()` create Java objects only.
+No COM apartment, endpoint, Windows event, MMCSS registration, or renderer
+thread exists at this point. The default TCP port is 28766; the CLI accepts one
+explicit port from 1 through 65535.
+
+## 2. Connection and native readiness
+
+Channel activation creates an `AudioSession`, fixed-capacity `AudioPipeline`,
+and one `WasapiAudioRenderer` object. It still does not open the endpoint. The
+native lifecycle starts only after a legal first handshake with the exact fixed
+format.
 
 ```mermaid
 sequenceDiagram
+    participant C as Client
+    participant EL as Netty EventLoop
+    participant S as AudioSession
+    participant R as WASAPI renderer thread
+    participant W as JNA/WASAPI
 
-
-participant UI
-
-participant APP
-
-participant SESSION
-
-participant AUDIO
-
-participant NET
-
-
-UI->>APP: Exit Request
-
-
-APP->>SESSION: Close Sessions
-
-
-SESSION->>AUDIO: Stop Pipeline
-
-
-AUDIO->>AUDIO: Release WASAPI
-
-
-APP->>NET: Stop Server
-
-
-NET->>NET: Close Channels
-
-
-APP->>APP: Release Resources
-
-
+    C->>EL: HANDSHAKE 48000/2/16
+    EL->>S: onHandshake
+    S->>S: start Pipeline; enter NEGOTIATING
+    S->>R: start; receive readiness Future
+    EL-->>EL: return without blocking
+    R->>W: CoInitializeEx + events
+    R->>W: default eRender/eMultimedia endpoint
+    R->>W: activate IAudioClient3
+    R->>W: default shared engine period
+    R->>W: initialize shared event stream
+    R->>W: render client + prime + MMCSS + Start
+    R-->>EL: readiness completion posted via ctx.executor()
+    EL->>S: completeHandshake
+    EL-->>C: HANDSHAKE_RESPONSE ACCEPTED
 ```
 
+Native `IAudioClient.Start` is the readiness linearization point. `ACCEPTED` is
+not written before it succeeds. Audio received while `NEGOTIATING` is a
+protocol error.
 
----
+## 3. Native acquisition order
 
-# 13. Shutdown Order
+On `audiobridge-wasapi-<sessionId>` the fixed order is:
 
+1. `CoInitializeEx(COINIT_MULTITHREADED)`;
+2. create auto-reset render event and manual-reset stop event;
+3. create `IMMDeviceEnumerator`;
+4. select default `eRender`/`eMultimedia` `IMMDevice`;
+5. activate `IAudioClient3`;
+6. construct PCM 48000/2/s16LE `WAVEFORMATEX`;
+7. query `GetSharedModeEnginePeriod` and choose the default period;
+8. call `InitializeSharedAudioStream(EVENTCALLBACK, defaultPeriod, format)` and
+   `SetEventHandle`;
+9. query endpoint buffer size and acquire `IAudioRenderClient`;
+10. construct the stream, prime the buffer with silence, and register MMCSS task
+    `Audio`;
+11. after `open()` returns, `WasapiAudioRenderer` allocates the sole
+    endpoint-sized PCM fill array used to prepare PCM for `stream.write`;
+12. call `IAudioClient.Start`, then complete readiness.
 
-Reverse startup order:
+The renderer fill array is fixed for this renderer lifetime; normal render
+events reuse it and do not allocate PCM arrays per event. The stream prepares
+its fixed JNA call state and pointer storage during open rather than retaining a
+second PCM array.
 
+There is no picker, alternate endpoint, retry, exclusive mode, resampler, or
+automatic format conversion.
 
+## 4. Startup failures
+
+- Unsupported handshake format never opens native resources. It produces
+  `UNSUPPORTED_AUDIO_FORMAT` and closes after the response.
+- Pipeline/factory synchronous failure produces `SERVER_ERROR` and closes.
+- Native open/prime/start failure completes readiness exceptionally. The
+  EventLoop moves the Session to `FAILED`, writes `SERVER_ERROR`, and closes
+  after that write.
+- A renderer stopped before readiness completes as startup cancellation; it
+  cannot produce a late `ACCEPTED`.
+- Bind failure rolls back the listener/EventLoop resources and the application
+  invokes shutdown cleanup.
+
+The application does not silently continue with simulated playback or another
+device after native failure.
+
+## 5. Render and runtime failure
+
+After acceptance, the renderer waits on the native render/stop events. Each
+render event queries padding and writes the available frames from the bounded
+Pipeline, using stable 2880-frame/60 ms prebuffering and zero-fill on missing
+PCM.
+
+A native failure after readiness invokes the renderer failure listener.
+`SessionManager` posts handling to the Channel EventLoop, marks the Session
+`FAILED`, stops components, removes the Session, and closes the Channel. It does
+not send a second handshake response.
+
+## 6. Shutdown sequence
+
+```mermaid
+sequenceDiagram
+    participant JVM as Shutdown hook/caller
+    participant NET as AudioServer
+    participant EL as Channel EventLoop
+    participant R as Renderer thread
+    participant W as WASAPI resources
+
+    JVM->>NET: stop()
+    NET->>NET: close listening Channel
+    NET->>EL: SessionManager.closeAll()
+    EL->>R: stop() / signal stop event
+    EL-->>EL: return without join
+    R->>W: IAudioClient.Stop
+    R->>W: reverse-close MMCSS, COM interfaces, events, COM apartment
+    R-->>NET: termination completion
+    NET->>NET: await aggregate at application boundary
+    NET->>NET: shutdown worker, then boss EventLoop group
 ```
 
-1. Stop UI
-
-2. Stop Sessions
-
-3. Stop Audio
-
-4. Release Native Resources
-
-5. Stop Network
-
-6. Exit JVM
-
-
-```
-
-
----
-
-# 14. Failure Handling
-
-
-## Audio Initialization Failed
-
-
-Action:
-
-
-```
-
-Log Error
-
-↓
-
-Fallback Device
-
-↓
-
-Continue Startup
-
-
-```
-
-
----
-
-## Network Failed
-
-
-Action:
-
-
-```
-
-Retry Bind
-
-↓
-
-Report Status
-
-
-```
-
-
----
-
-## Native Error
-
-
-Action:
-
-
-```
-
-Release Resource
-
-↓
-
-Shutdown Audio Module
-
-
-```
-
-
----
-
-# 15. Main Application Skeleton
-
-
-Final:
-
-
-```java
-public class AudioBridgeApplication
-        extends Application {
-
-
-    private ApplicationContext context;
-
-
-    @Override
-    public void start(Stage stage){
-
-
-        context.initialize();
-
-
-        context.start();
-
-
-        showUI(stage);
-
-
-    }
-
-
-}
-
-```
-
-
----
-
-# 16. Future Improvement
-
-
-Possible additions:
-
-
-- Auto startup
-- Windows Service Mode
-- Tray Application
-- Background Running
-
-
----
-
-# End
-
-
-This document defines the Desktop startup lifecycle.
+Shutdown calls are idempotent. All native close operations remain on the
+renderer owner thread; only stop-event signalling crosses threads. Tests use
+bounded termination and named-thread checks. Those tests support the owned
+resource cleanup contract but do not establish OS-wide leak freedom.
+
+## 7. Deferred application startup
+
+JavaFX, configuration files, UI readiness, UDP Discovery, Android connection
+orchestration, automatic reconnect, device selection/hot switch, and retry are
+not part of the current startup sequence. The next functional path is Android
+capture/transport, followed by measured buffer and latency tuning.

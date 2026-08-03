@@ -3,6 +3,7 @@ package io.audiobridge.desktop.audio.renderer;
 import io.audiobridge.desktop.audio.pipeline.AudioPipeline;
 
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -17,8 +18,11 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
     private final RenderWaitStrategy waitStrategy;
     private final JitterSource jitterSource;
     private final Consumer<Throwable> failureListener;
+    private final RenderThreadStarter threadStarter;
     private final BooleanSupplier stopSignal = () -> this.stopRequested;
     private final long periodNanos;
+    private final int periodFrames;
+    private final CompletableFuture<Void> start = new CompletableFuture<>();
     private final CompletableFuture<Void> termination = new CompletableFuture<>();
 
     private volatile boolean stopRequested;
@@ -58,12 +62,33 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
                 config,
                 output,
                 jitterSource,
+                failureListener,
+                Thread::start
+        );
+    }
+
+    public SimulatedAudioRenderer(
+            String sessionId,
+            AudioPipeline pipeline,
+            RendererConfig config,
+            PcmOutput output,
+            JitterSource jitterSource,
+            Consumer<Throwable> failureListener,
+            RenderThreadStarter threadStarter
+    ) {
+        this(
+                sessionId,
+                pipeline,
+                config,
+                output,
+                jitterSource,
                 System::nanoTime,
                 new ParkingRenderWaitStrategy(
                         Objects.requireNonNull(config, "Renderer config must not be null")
                                 .maxParkSliceNanos()
                 ),
-                failureListener
+                failureListener,
+                threadStarter
         );
     }
 
@@ -76,6 +101,30 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
             RendererClock clock,
             RenderWaitStrategy waitStrategy,
             Consumer<Throwable> failureListener
+    ) {
+        this(
+                sessionId,
+                pipeline,
+                config,
+                output,
+                jitterSource,
+                clock,
+                waitStrategy,
+                failureListener,
+                Thread::start
+        );
+    }
+
+    SimulatedAudioRenderer(
+            String sessionId,
+            AudioPipeline pipeline,
+            RendererConfig config,
+            PcmOutput output,
+            JitterSource jitterSource,
+            RendererClock clock,
+            RenderWaitStrategy waitStrategy,
+            Consumer<Throwable> failureListener,
+            RenderThreadStarter threadStarter
     ) {
         String checkedSessionId = Objects.requireNonNull(
                 sessionId,
@@ -104,10 +153,15 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
                 failureListener,
                 "Failure listener must not be null"
         );
+        this.threadStarter = Objects.requireNonNull(
+                threadStarter,
+                "Render thread starter must not be null"
+        );
         periodNanos = Math.multiplyExact(
                 (long) checkedConfig.periodFrames(),
                 NANOS_PER_SECOND
         ) / checkedPipeline.format().sampleRate();
+        periodFrames = checkedConfig.periodFrames();
         if(periodNanos <= 0) {
             throw new IllegalArgumentException(
                     "Renderer period must be at least one nanosecond"
@@ -116,23 +170,36 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
     }
 
     @Override
-    public void start() {
+    public CompletableFuture<Void> start() {
         synchronized(lifecycleMonitor) {
             if(renderCycle.state() != RendererState.NEW || renderThread != null) {
-                return;
+                return start;
             }
 
             renderCycle.begin();
             Thread thread = new Thread(this::runRenderLoop, threadName);
             renderThread = thread;
             threadAlive = true;
-            thread.start();
+            try {
+                threadStarter.start(thread);
+                start.complete(null);
+            } catch(RuntimeException | Error startFailure) {
+                renderThread = null;
+                threadAlive = false;
+                stopRequested = true;
+                stoppedAtNanos = clock.nanoTime();
+                renderCycle.fail(startFailure);
+                start.completeExceptionally(startFailure);
+                termination.complete(null);
+            }
         }
+        return start;
     }
 
     @Override
     public CompletableFuture<Void> stop() {
         boolean completeWithoutThread = false;
+        CancellationException cancelledStartup = null;
         synchronized(lifecycleMonitor) {
             if(termination.isDone()) {
                 return termination;
@@ -143,11 +210,15 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
                 renderCycle.markStopped();
                 stoppedAtNanos = clock.nanoTime();
                 completeWithoutThread = true;
+                cancelledStartup = new CancellationException(
+                        "Simulated renderer stopped before becoming ready"
+                );
             } else {
                 renderThread.interrupt();
             }
         }
         if(completeWithoutThread) {
+            start.completeExceptionally(cancelledStartup);
             termination.complete(null);
         }
         return termination;
@@ -165,8 +236,11 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
             state = RendererState.STOPPING;
         }
         return new RendererMetrics(
+                RendererBackend.SIMULATED,
                 state,
                 threadAlive,
+                periodFrames,
+                periodFrames,
                 renderCycle.renderCycleCount(),
                 renderCycle.prebufferCycleCount(),
                 renderCycle.requestedPcmBytes(),
@@ -236,10 +310,18 @@ public final class SimulatedAudioRenderer implements AudioRenderer {
                 threadAlive = false;
             }
             if(failure != null) {
-                reportFailure(failure);
+                reportRuntimeFailureAfterReadiness(failure);
             }
             termination.complete(null);
         }
+    }
+
+    private void reportRuntimeFailureAfterReadiness(Throwable failure) {
+        start.whenComplete((ignored, startupFailure) -> {
+            if(startupFailure == null) {
+                reportFailure(failure);
+            }
+        });
     }
 
     private void reportFailure(Throwable failure) {
