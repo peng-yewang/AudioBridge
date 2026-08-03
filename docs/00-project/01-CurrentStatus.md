@@ -34,11 +34,12 @@ controllable 或 simulated renderer；低层 `SessionManager()` 默认仍是
   function、完整参数容器、raw by-reference storage pointer、可复用返回 pointer view 与
   合法 frame 的 boxed argument。
 - endpoint buffer 超过 48000 frames/一秒时 startup 明确失败，以限制 eager frame cache；
-  `GetService` 成功后若 wrapper/cache 构造失败，会显式 release 新获得的 interface。
+  `Activate` 或 `GetService` 成功后若 wrapper/cache 构造失败，会显式 release 新获得的
+  interface。
 - acquisition 依次为 COM、events、enumerator、default endpoint、
-  `IAudioClient3`、`IAudioRenderClient`、MMCSS；关闭先 stop 已启动 client，再按
-  MMCSS、render client、audio client、endpoint、enumerator、stop event、render
-  event、COM 的逆序释放。
+  `IAudioClient3`、`IAudioRenderClient`、`Win32WaitSet` native HANDLE-array memory、
+  MMCSS；关闭先 stop 已启动 client，再按 MMCSS、wait-set memory、render client、
+  audio client、endpoint、enumerator、stop event、render event、COM 的逆序释放。
 - Pipeline RingBuffer 固定 19200 bytes/100 ms；stable prebuffer 固定
   2880 frames/11520 bytes/60 ms，underflow 后重新 prebuffer。
 
@@ -60,6 +61,33 @@ close 与 renderer termination 的聚合 completion。fake/native tests 以 boun
 join、metrics 和 JVM named-thread enumeration 检查 `audiobridge-wasapi-*`；模拟 profile
 对应检查 `audiobridge-render-*`。unit/native evidence 支持本实现拥有的 COM/interface/
 handle 清理路径，但不构成 OS-wide leak proof。
+
+## 2026-08-03 residual review closure
+
+- `IMMDevice.Activate` 返回 raw `IAudioClient3` pointer 后，wrapper 的 eager binding/
+  cache 构造若失败，会立即 release 该 raw reference；release failure 作为 suppressed
+  failure 保留。
+- allocation regression 不再在 `awaitEvent()` 返回后推算 wait 次数，而是在真实
+  `WaitForMultipleObjects` `Function.invokeInt` 边界计数。measured wait、padding、
+  GetBuffer 与 ReleaseBuffer 均必须各自精确等于 40000。
+- `Win32WaitSet` 拥有的 native HANDLE-array memory 已纳入 acquisition/reverse-cleanup
+  合同和文档。
+
+本轮 fresh 验证结果：
+
+| Command | Result |
+|---|---|
+| `.\gradlew.bat clean build --rerun-tasks` | PASS，exit 0，`BUILD SUCCESSFUL` |
+| `.\gradlew.bat :protocol:test --rerun-tasks` | PASS，28/28 |
+| `.\gradlew.bat :desktop-app:test --rerun-tasks` | PASS，198/198 |
+| `.\gradlew.bat :desktop-app:wasapiIntegrationTest --rerun-tasks` | **FAIL**，2/2 tests 均在 native write 前由 `GetSharedModeEnginePeriod` 返回 HRESULT `0x88890008`；0 skipped |
+| `.\gradlew.bat ':desktop-app:desktopExtendedTest' '-Daudiobridge.extendedDurationMinutes=1' '--rerun-tasks'` | PASS，elapsed 60007 ms |
+
+allocation fresh measurement 仍为 production 552 bytes/cycle、匹配 public-JNA
+baseline 552 bytes/cycle、raw baseline 432 bytes/cycle、project delta 0 bytes/cycle；
+40,000 个 measured cycle 的 native wait/三个 COM service call 数量全部精确匹配。
+一分钟 simulated profile 本轮观测 `pcm.rendered.bytes=7374720`、114 次
+underflow/rebuffer、JVM heap delta 0、JVM thread delta 0。
 
 ## 2026-07-30 final-fix 验证
 

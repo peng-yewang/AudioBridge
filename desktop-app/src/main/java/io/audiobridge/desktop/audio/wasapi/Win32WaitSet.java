@@ -19,14 +19,21 @@ final class Win32WaitSet implements AutoCloseable {
             "WaitForMultipleObjects",
             Function.ALT_CONVENTION
     );
+    private static final WaitFunction NATIVE_WAIT = WAIT_FOR_MULTIPLE_OBJECTS::invokeInt;
 
     private final Memory nativeHandles;
     private final Object[] nativeArguments;
+    private final WaitFunction waitFunction;
     private boolean closed;
 
     Win32WaitSet(WinNT.HANDLE first, WinNT.HANDLE second) {
+        this(first, second, nativeWaitFunction());
+    }
+
+    Win32WaitSet(WinNT.HANDLE first, WinNT.HANDLE second, WaitFunction waitFunction) {
         WinNT.HANDLE checkedFirst = requireHandle(first, "First wait handle");
         WinNT.HANDLE checkedSecond = requireHandle(second, "Second wait handle");
+        this.waitFunction = Objects.requireNonNull(waitFunction, "Wait function must not be null");
         nativeHandles = new Memory(2L * Native.POINTER_SIZE);
         nativeHandles.setPointer(0, checkedFirst.getPointer());
         nativeHandles.setPointer(Native.POINTER_SIZE, checkedSecond.getPointer());
@@ -42,7 +49,7 @@ final class Win32WaitSet implements AutoCloseable {
         if(closed) {
             throw new IllegalStateException("Windows wait set is already closed");
         }
-        return WAIT_FOR_MULTIPLE_OBJECTS.invokeInt(nativeArguments);
+        return waitFunction.invoke(nativeArguments);
     }
 
     @Override
@@ -61,5 +68,14 @@ final class Win32WaitSet implements AutoCloseable {
             throw new IllegalArgumentException(name + " must not be a null native handle");
         }
         return checkedHandle;
+    }
+
+    static WaitFunction nativeWaitFunction() {
+        return NATIVE_WAIT;
+    }
+
+    @FunctionalInterface
+    interface WaitFunction {
+        int invoke(Object[] nativeArguments);
     }
 }

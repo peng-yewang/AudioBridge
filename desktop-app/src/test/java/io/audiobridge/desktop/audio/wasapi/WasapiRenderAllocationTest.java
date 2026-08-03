@@ -190,7 +190,6 @@ class WasapiRenderAllocationTest {
         private volatile long cachedWaitAllocatedBytes = -1L;
         private volatile long rawWaitAllocatedBytes = -1L;
         private volatile int measuredCycles;
-        private volatile int measuredWaitCalls;
         private volatile FakeComBoundary boundary;
 
         private AllocationMeasuringFactory(com.sun.management.ThreadMXBean allocationBean) {
@@ -215,7 +214,8 @@ class WasapiRenderAllocationTest {
                     renderEvent,
                     stopEvent,
                     BUFFER_FRAMES,
-                    BUFFER_FRAMES
+                    BUFFER_FRAMES,
+                    boundary::invokeWait
             );
             return new MeasuringStream(delegate, boundary, allocationBean, this);
         }
@@ -249,7 +249,7 @@ class WasapiRenderAllocationTest {
         }
 
         private int measuredWaitCalls() {
-            return measuredWaitCalls;
+            return boundary.waitCalls();
         }
 
         private int measuredPaddingCalls() {
@@ -321,13 +321,8 @@ class WasapiRenderAllocationTest {
                 measurement.measuredCycles = MEASURED_CYCLES;
                 return WasapiWaitResult.STOP_REQUESTED;
             }
-            boolean measured = cycles >= WARMUP_CYCLES;
             cycles++;
-            WasapiWaitResult result = delegate.awaitEvent();
-            if(measured) {
-                measurement.measuredWaitCalls++;
-            }
-            return result;
+            return delegate.awaitEvent();
         }
 
         @Override
@@ -386,6 +381,7 @@ class WasapiRenderAllocationTest {
         private int paddingCalls;
         private int getBufferCalls;
         private int releaseBufferCalls;
+        private int waitCalls;
 
         private FakeComBoundary(WinNT.HANDLE renderHandle, WinNT.HANDLE stopHandle) {
             audioClientObject = comObject(12);
@@ -465,6 +461,7 @@ class WasapiRenderAllocationTest {
         }
 
         private void resetServiceCallCounts() {
+            waitCalls = 0;
             paddingCalls = 0;
             getBufferCalls = 0;
             releaseBufferCalls = 0;
@@ -480,6 +477,15 @@ class WasapiRenderAllocationTest {
 
         private int releaseBufferCalls() {
             return releaseBufferCalls;
+        }
+
+        private int waitCalls() {
+            return waitCalls;
+        }
+
+        private int invokeWait(Object[] arguments) {
+            waitCalls++;
+            return waitFunction.invokeInt(arguments);
         }
 
         private long measureCallbackBaseline(com.sun.management.ThreadMXBean allocationBean) {

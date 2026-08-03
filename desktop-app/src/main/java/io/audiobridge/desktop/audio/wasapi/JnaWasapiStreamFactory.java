@@ -7,6 +7,8 @@ import com.sun.jna.ptr.PointerByReference;
 import io.audiobridge.desktop.audio.PcmAudioFormat;
 
 import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static io.audiobridge.desktop.audio.wasapi.WasapiConstants.AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
 import static io.audiobridge.desktop.audio.wasapi.WasapiConstants.CLSCTX_ALL;
@@ -129,10 +131,47 @@ public final class JnaWasapiStreamFactory implements WasapiStreamFactory {
                         result
                 )
         );
-        return new AudioClient3(requirePointer(
+        return constructActivatedAudioClient(requirePointer(
                 "IMMDevice.Activate(IAudioClient3)",
                 result.getValue()
         ));
+    }
+
+    private static AudioClient3 constructActivatedAudioClient(Pointer activatedPointer) {
+        return constructActivatedAudioClient(
+                activatedPointer,
+                AudioClient3::new,
+                ComObject::releaseInterface
+        );
+    }
+
+    static AudioClient3 constructActivatedAudioClient(
+            Pointer activatedPointer,
+            Function<Pointer, AudioClient3> constructor,
+            Consumer<Pointer> releaser
+    ) {
+        Pointer checkedPointer = Objects.requireNonNull(
+                activatedPointer,
+                "Activated audio client pointer must not be null"
+        );
+        Function<Pointer, AudioClient3> checkedConstructor = Objects.requireNonNull(
+                constructor,
+                "Audio client constructor must not be null"
+        );
+        Consumer<Pointer> checkedReleaser = Objects.requireNonNull(
+                releaser,
+                "Audio client releaser must not be null"
+        );
+        try {
+            return checkedConstructor.apply(checkedPointer);
+        } catch(Throwable constructionFailure) {
+            try {
+                checkedReleaser.accept(checkedPointer);
+            } catch(Throwable releaseFailure) {
+                constructionFailure.addSuppressed(releaseFailure);
+            }
+            throw propagate(constructionFailure);
+        }
     }
 
     private static int defaultSharedPeriod(AudioClient3 audioClient, WaveFormatEx format) {

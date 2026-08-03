@@ -34,6 +34,28 @@ final class JnaWasapiStream implements WasapiStream {
             int bufferFrames,
             int periodFrames
     ) {
+        this(
+                resources,
+                audioClient,
+                renderClient,
+                renderEvent,
+                stopEvent,
+                bufferFrames,
+                periodFrames,
+                Win32WaitSet.nativeWaitFunction()
+        );
+    }
+
+    JnaWasapiStream(
+            NativeResourceStack resources,
+            AudioClient3 audioClient,
+            AudioRenderClient renderClient,
+            WinEvent renderEvent,
+            WinEvent stopEvent,
+            int bufferFrames,
+            int periodFrames,
+            Win32WaitSet.WaitFunction waitFunction
+    ) {
         this.resources = Objects.requireNonNull(resources, "Resources must not be null");
         this.audioClient = Objects.requireNonNull(audioClient, "Audio client must not be null");
         this.renderClient = Objects.requireNonNull(renderClient, "Render client must not be null");
@@ -42,7 +64,8 @@ final class JnaWasapiStream implements WasapiStream {
         this.info = new WasapiStreamInfo(bufferFrames, periodFrames, FRAME_SIZE_BYTES);
         this.waitSet = this.resources.push(new Win32WaitSet(
                 renderEvent.handle(),
-                stopEvent.handle()
+                stopEvent.handle(),
+                waitFunction
         ));
         synchronized(stopMonitor) {
             publishedStopEvent = stopEvent;

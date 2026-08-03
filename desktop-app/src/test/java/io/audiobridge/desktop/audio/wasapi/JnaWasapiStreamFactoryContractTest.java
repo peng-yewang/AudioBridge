@@ -9,6 +9,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class JnaWasapiStreamFactoryContractTest {
 
@@ -31,5 +32,52 @@ class JnaWasapiStreamFactoryContractTest {
         assertEquals(List.of(false, true), manualResetArguments);
         assertSame(createdEvents.get(0), events.renderEvent());
         assertSame(createdEvents.get(1), events.stopEvent());
+    }
+
+    @Test
+    void releasesActivatedAudioClientPointerWhenWrapperConstructionFails() {
+        Pointer activatedPointer = Pointer.createConstant(0x1234L);
+        IllegalStateException constructionFailure =
+                new IllegalStateException("wrapper construction failed");
+        List<Pointer> releasedPointers = new ArrayList<>();
+
+        IllegalStateException thrown = assertThrows(
+                IllegalStateException.class,
+                () -> JnaWasapiStreamFactory.constructActivatedAudioClient(
+                        activatedPointer,
+                        ignored -> {
+                            throw constructionFailure;
+                        },
+                        releasedPointers::add
+                )
+        );
+
+        assertSame(constructionFailure, thrown);
+        assertEquals(List.of(activatedPointer), releasedPointers);
+    }
+
+    @Test
+    void suppressesReleaseFailureWhenActivatedAudioClientWrapperConstructionFails() {
+        Pointer activatedPointer = Pointer.createConstant(0x5678L);
+        IllegalStateException constructionFailure =
+                new IllegalStateException("wrapper construction failed");
+        IllegalStateException releaseFailure = new IllegalStateException("release failed");
+
+        IllegalStateException thrown = assertThrows(
+                IllegalStateException.class,
+                () -> JnaWasapiStreamFactory.constructActivatedAudioClient(
+                        activatedPointer,
+                        ignored -> {
+                            throw constructionFailure;
+                        },
+                        ignored -> {
+                            throw releaseFailure;
+                        }
+                )
+        );
+
+        assertSame(constructionFailure, thrown);
+        assertEquals(1, thrown.getSuppressed().length);
+        assertSame(releaseFailure, thrown.getSuppressed()[0]);
     }
 }

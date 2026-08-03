@@ -68,6 +68,7 @@ COM apartment
   -> default endpoint
   -> IAudioClient3
   -> IAudioRenderClient
+  -> Win32WaitSet native HANDLE array
   -> MMCSS Audio registration
 ```
 
@@ -77,10 +78,11 @@ and `stream.write`. `JnaWasapiStream` retains no PCM scratch array. During open
 it resolves the hot COM vtable functions, builds complete fixed argument
 containers, stores raw by-reference pointers, preboxes the endpoint frame
 range, creates one reusable returned-pointer view, and builds a native two-
-handle wait set. Endpoint buffers above 48000 frames/one second are rejected so
-the eager frame cache remains bounded. If wrapper construction fails after
-`GetService`, the newly returned render-client reference is explicitly
-released before the failure propagates. The stop event is manual-reset so a stop signal cannot be
+handle wait set backed by owned native HANDLE-array memory. Endpoint buffers
+above 48000 frames/one second are rejected so the eager frame cache remains
+bounded. If wrapper construction fails after `Activate` or `GetService`, the
+newly returned audio-client or render-client reference is explicitly released
+before the failure propagates. The stop event is manual-reset so a stop signal cannot be
 consumed/lost by one wait cycle. A monitor prevents cross-thread signalling
 from racing a stream after it has been unpublished for close.
 
@@ -88,6 +90,7 @@ Cleanup first stops a started audio client, then releases the stack in reverse:
 
 ```text
 MMCSS revert
+  -> close Win32WaitSet native HANDLE-array memory
   -> IAudioRenderClient.Release
   -> IAudioClient3.Release
   -> endpoint.Release
@@ -158,6 +161,9 @@ public-JNA baseline; the project-controlled delta was 0 bytes/cycle. A raw JNA
 bridge baseline measured 432 bytes/cycle. The remaining supported-public-API
 cost is therefore 120 bytes/cycle: 88 from the three COM
 `Function.invokeInt` calls and 32 from cached `WaitForMultipleObjects`.
+The wait count is captured immediately at the injected native
+`Function.invokeInt` boundary; the measured 40,000 waits and all three COM call
+counts must each equal the 40,000 measured service passes.
 The former Kernel32 dynamic-proxy wait measured 593-659 bytes/call across the
 recorded runs. This is a bounded JNA argument-array clone residual, not a claim
 that the complete Java/native renderer performs zero allocation.
