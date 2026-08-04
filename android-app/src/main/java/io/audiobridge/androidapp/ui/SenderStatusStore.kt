@@ -1,5 +1,6 @@
 package io.audiobridge.androidapp.ui
 
+import io.audiobridge.androidapp.session.SenderSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +34,13 @@ enum class SenderStatus {
 class SenderStatusStore {
     private val mutableStatus = MutableStateFlow(SenderStatus.Idle)
     val status: StateFlow<SenderStatus> = mutableStatus.asStateFlow()
+
+    private val mutableSnapshot = MutableStateFlow(SenderSnapshot.idle())
+    val snapshot: StateFlow<SenderSnapshot> = mutableSnapshot.asStateFlow()
+
+    fun publish(snapshot: SenderSnapshot) {
+        mutableSnapshot.value = snapshot
+    }
 
     fun start(host: String, port: String) {
         mutableStatus.value =
