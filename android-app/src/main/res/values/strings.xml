@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AudioBridge</string>
+    <string name="sender_title">AudioBridge Sender</string>
+    <string name="host_label">Desktop host</string>
+    <string name="port_label">Port</string>
+    <string name="default_port">28766</string>
+    <string name="start_button">Start</string>
+    <string name="stop_button">Stop</string>
+    <string name="status_idle">Ready</string>
+    <string name="status_invalid_input">Enter a host and a port from 1 to 65535.</string>
+    <string name="status_capture_not_active">Capture wiring is not active yet.</string>
+</resources>
