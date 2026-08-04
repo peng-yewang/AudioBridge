@@ -13,6 +13,10 @@ import io.audiobridge.protocol.message.HeartbeatPacket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
+/**
+ * Encodes and decodes Wire frames, validating structural framing and payload consistency only.
+ * Session and audio layers validate negotiated format, sample-frame alignment, and normal packet cadence.
+ */
 public final class PacketCodec {
 
     public int encodedLength(Packet packet) {

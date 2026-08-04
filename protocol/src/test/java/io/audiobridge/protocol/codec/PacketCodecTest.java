@@ -55,7 +55,7 @@ class PacketCodecTest {
     @Test
     void roundTripsEveryImplementedPacket() {
         PacketCodec codec = new PacketCodec();
-        assertAudio(codec, new AudioPacket(1L, 2L, 48_000, (byte) 2, (short) 20, new byte[]{1, 2, 3}));
+        assertAudio(codec, new AudioPacket(1L, 2L, 48_000, (byte) 2, (short) 20, new byte[]{1, 2, 3, 4}));
         assertHandshake(codec, new HandshakePacket(3L, 4L, 48_000, (byte) 2, (byte) 16));
         assertResponse(codec, acceptedResponse(5L, 6L, 7L), HandshakeResponseStatus.ACCEPTED);
         assertHeader(assertInstanceOf(HeartbeatPacket.class, roundTrip(codec, new HeartbeatPacket(8L, 9L))),
