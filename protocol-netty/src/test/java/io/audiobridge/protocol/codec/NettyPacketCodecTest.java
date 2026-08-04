@@ -10,6 +10,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.CorruptedFrameException;
+import io.netty.handler.codec.EncoderException;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
@@ -122,6 +123,27 @@ class NettyPacketCodecTest {
         CorruptedFrameException error = assertThrows(CorruptedFrameException.class, () -> decode(frame));
 
         assertInstanceOf(ProtocolCodecException.class, error.getCause());
+    }
+
+    @Test
+    void translatesEncodingFailureToEncoderExceptionWithCodecCause() {
+        Packet malformed = new HeartbeatPacket(1L, 2L) {
+            @Override
+            public PacketHeader header() {
+                return new PacketHeader(PacketType.HEARTBEAT, 1L, 2L, 1);
+            }
+        };
+        EmbeddedChannel channel = new EmbeddedChannel(new PacketEncoder());
+        try {
+            EncoderException error = assertThrows(
+                    EncoderException.class,
+                    () -> channel.writeOutbound(malformed)
+            );
+
+            assertInstanceOf(ProtocolCodecException.class, error.getCause());
+        } finally {
+            channel.finishAndReleaseAll();
+        }
     }
 
     private static byte[] neutralBytes(Packet packet) {
