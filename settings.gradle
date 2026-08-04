@@ -3,5 +3,6 @@ rootProject.name = "AudioBridge"
 include(
         ":common",
         ":protocol",
+        ":protocol-netty",
         ":desktop-app"
 )

@@ -2,9 +2,6 @@ dependencies {
 
     implementation project(":common")
 
-    // Retained while PacketEncoder and PacketDecoder remain in this module until Task 2.
-    implementation "io.netty:netty-all:4.1.108.Final"
-
     testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
 
     testRuntimeOnly "org.junit.platform:junit-platform-launcher"
