@@ -55,6 +55,37 @@ class PcmFramePoolTest {
     }
 
     @Test
+    fun incompleteCaptureCanReturnItsSlotDirectlyToTheFreeQueue() {
+        val pool = PcmFramePool()
+        val incomplete = pool.acquireForCapture()!!
+
+        pool.releaseFromCapture(incomplete)
+
+        assertEquals(4, pool.metrics().freeSlots)
+        assertEquals(0, pool.metrics().readySlots)
+        val reacquired = List(4) { pool.acquireForCapture()!! }
+        assertTrue(reacquired.any { slot -> slot === incomplete })
+    }
+
+    @Test
+    fun releaseFromCaptureRejectsForeignAndNonCaptureOwnedSlots() {
+        val pool = PcmFramePool()
+        val otherPool = PcmFramePool()
+        val foreign = otherPool.acquireForCapture()!!
+        assertThrows(IllegalArgumentException::class.java) { pool.releaseFromCapture(foreign) }
+        otherPool.releaseFromCapture(foreign)
+
+        val ready = pool.acquireForCapture()!!
+        pool.publish(ready)
+        assertThrows(IllegalStateException::class.java) { pool.releaseFromCapture(ready) }
+
+        val senderOwned = pool.pollReady(0)!!
+        assertThrows(IllegalStateException::class.java) { pool.releaseFromCapture(senderOwned) }
+        pool.releaseFromSender(senderOwned)
+        assertThrows(IllegalStateException::class.java) { pool.releaseFromCapture(senderOwned) }
+    }
+
+    @Test
     fun readyFramesRemainFifoWithoutPressure() {
         val pool = PcmFramePool()
         val slots = List(4) { pool.acquireForCapture()!! }

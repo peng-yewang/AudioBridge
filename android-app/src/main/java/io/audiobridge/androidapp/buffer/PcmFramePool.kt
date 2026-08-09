@@ -60,6 +60,16 @@ class PcmFramePool {
         check(readySlots.offer(slot)) { "Ready queue rejected a pool-owned slot" }
     }
 
+    fun releaseFromCapture(slot: PcmFrameSlot) {
+        requirePoolSlot(slot)
+        slot.transfer(
+            expected = PcmFrameSlotOwnership.CAPTURE,
+            next = PcmFrameSlotOwnership.FREE,
+            operation = "releaseFromCapture",
+        )
+        check(freeSlots.offer(slot)) { "Free queue rejected a pool-owned slot" }
+    }
+
     fun pollReady(timeoutMillis: Long): PcmFrameSlot? {
         require(timeoutMillis >= 0) { "Timeout must not be negative" }
         val slot = if (timeoutMillis == 0L) {
