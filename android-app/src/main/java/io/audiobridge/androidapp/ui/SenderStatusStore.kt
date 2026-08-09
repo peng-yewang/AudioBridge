@@ -1,9 +1,12 @@
 package io.audiobridge.androidapp.ui
 
 import io.audiobridge.androidapp.session.SenderSnapshot
+import io.audiobridge.androidapp.session.SenderFailureCategory
+import io.audiobridge.androidapp.session.SenderState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 data class TransportConfigInput(
     val host: String,
@@ -25,33 +28,54 @@ object SenderInput {
         }
 }
 
-enum class SenderStatus {
-    Idle,
-    InvalidInput,
-    CaptureNotActive,
+enum class SenderNotice {
+    INVALID_INPUT,
+    AUDIO_PERMISSION_DENIED,
+    PROJECTION_PERMISSION_DENIED,
+    SERVICE_COMMAND_REJECTED,
+    SERVICE_START_FAILED,
 }
 
+data class SenderStatus(
+    val snapshot: SenderSnapshot = SenderSnapshot.idle(),
+    val notice: SenderNotice? = null,
+    val consentPending: Boolean = false,
+)
+
 class SenderStatusStore {
-    private val mutableStatus = MutableStateFlow(SenderStatus.Idle)
+    private val mutableStatus = MutableStateFlow(SenderStatus())
     val status: StateFlow<SenderStatus> = mutableStatus.asStateFlow()
 
-    private val mutableSnapshot = MutableStateFlow(SenderSnapshot.idle())
-    val snapshot: StateFlow<SenderSnapshot> = mutableSnapshot.asStateFlow()
-
     fun publish(snapshot: SenderSnapshot) {
-        mutableSnapshot.value = snapshot
+        mutableStatus.value = SenderStatus(snapshot = snapshot)
     }
 
-    fun start(host: String, port: String) {
-        mutableStatus.value =
-            if (SenderInput.parse(host, port).isSuccess) {
-                SenderStatus.CaptureNotActive
-            } else {
-                SenderStatus.InvalidInput
-            }
+    fun beginConsent() {
+        mutableStatus.update { current ->
+            current.copy(notice = null, consentPending = true)
+        }
     }
 
-    fun stop() {
-        mutableStatus.value = SenderStatus.Idle
+    fun publishNotice(notice: SenderNotice) {
+        mutableStatus.update { current ->
+            current.copy(notice = notice, consentPending = false)
+        }
+    }
+
+    fun publishFailure(
+        category: SenderFailureCategory,
+        message: String,
+        cause: Throwable? = null,
+    ) {
+        val metrics = mutableStatus.value.snapshot.metrics
+        publish(
+            SenderSnapshot(
+                state = SenderState.FAILED,
+                message = message,
+                failureCategory = category,
+                metrics = metrics,
+                failureCause = cause,
+            ),
+        )
     }
 }

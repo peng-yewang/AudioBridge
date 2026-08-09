@@ -15,18 +15,4 @@ class SenderInputTest {
             SenderInput.parse("desktop.local", "28766").getOrThrow(),
         )
     }
-
-    @Test
-    fun reportsValidationAndCaptureWiringStatus() {
-        val store = SenderStatusStore()
-
-        store.start(" ", "28766")
-        assertEquals(SenderStatus.InvalidInput, store.status.value)
-
-        store.start("desktop.local", "28766")
-        assertEquals(SenderStatus.CaptureNotActive, store.status.value)
-
-        store.stop()
-        assertEquals(SenderStatus.Idle, store.status.value)
-    }
 }

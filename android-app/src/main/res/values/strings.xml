@@ -9,5 +9,24 @@
     <string name="stop_button">Stop</string>
     <string name="status_idle">Ready</string>
     <string name="status_invalid_input">Enter a host and a port from 1 to 65535.</string>
-    <string name="status_capture_not_active">Capture wiring is not active yet.</string>
+    <string name="status_audio_permission_denied">Audio recording permission is required to capture playback.</string>
+    <string name="status_projection_permission_denied">Playback capture permission was not granted.</string>
+    <string name="status_service_command_rejected">The sender request was rejected.</string>
+    <string name="status_service_start_failed">The sender service could not be started.</string>
+    <string name="status_requesting_capture_permission">Waiting for playback capture permission…</string>
+    <string name="status_starting">Starting sender…</string>
+    <string name="status_connecting">Connecting to the receiver…</string>
+    <string name="status_negotiating">Negotiating audio format…</string>
+    <string name="status_streaming">Streaming playback audio.</string>
+    <string name="status_stopping">Stopping sender…</string>
+    <string name="status_stopped">Sender stopped.</string>
+    <string name="status_failed">Sender failed.</string>
+    <string name="state_format">State: %1$s</string>
+    <string name="failure_category_format">Failure: %1$s</string>
+    <string name="sent_frames_format">Sent frames: %1$d</string>
+    <string name="dropped_frames_format">Dropped frames: %1$d</string>
+    <string name="queue_watermark_format">Queue watermark: %1$d</string>
+    <string name="notification_channel_name">Playback audio streaming</string>
+    <string name="notification_title">AudioBridge is streaming</string>
+    <string name="notification_text">Sending playback audio to the desktop receiver.</string>
 </resources>

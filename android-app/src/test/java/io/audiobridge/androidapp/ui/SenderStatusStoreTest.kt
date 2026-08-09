@@ -32,21 +32,20 @@ class SenderStatusStoreTest {
 
         store.publish(snapshot)
 
-        assertEquals(snapshot, store.snapshot.value)
-        assertEquals(snapshot, store.snapshot.first())
+        assertEquals(snapshot, store.status.value.snapshot)
+        assertEquals(snapshot, store.status.first().snapshot)
     }
 
     @Test
-    fun legacyInputStatusRemainsCompatibleWithTheExistingScreen() {
+    fun consentAndNoticeUpdatesStayInTheSingleStatusBridge() {
         val store = SenderStatusStore()
 
-        store.start(" ", "28766")
-        assertEquals(SenderStatus.InvalidInput, store.status.value)
+        store.beginConsent()
+        assertEquals(true, store.status.value.consentPending)
+        assertEquals(null, store.status.value.notice)
 
-        store.start("desktop.local", "28766")
-        assertEquals(SenderStatus.CaptureNotActive, store.status.value)
-
-        store.stop()
-        assertEquals(SenderStatus.Idle, store.status.value)
+        store.publishNotice(SenderNotice.AUDIO_PERMISSION_DENIED)
+        assertEquals(false, store.status.value.consentPending)
+        assertEquals(SenderNotice.AUDIO_PERMISSION_DENIED, store.status.value.notice)
     }
 }
