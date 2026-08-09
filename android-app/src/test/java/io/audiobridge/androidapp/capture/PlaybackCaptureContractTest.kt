@@ -1,9 +1,14 @@
 package io.audiobridge.androidapp.capture
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class PlaybackCaptureContractTest {
     @Test
@@ -156,6 +161,59 @@ class PlaybackCaptureContractTest {
         assertEquals(1, record.releaseCalls)
     }
 
+    @Test(timeout = 5_000)
+    fun stopCanProgressAndUnblockAnInFlightRead() {
+        val record = BlockingAudioRecord(unblockReadOnStop = true)
+        val source = AndroidPlaybackCaptureSource(record)
+        val executor = Executors.newFixedThreadPool(2)
+        source.start()
+
+        try {
+            val read = executor.submit<Int> { source.read(ByteArray(4), 0, 4) }
+            assertTrue("Read did not enter the blocking facade", record.readEntered.await(1, TimeUnit.SECONDS))
+
+            val stop = executor.submit { source.stop() }
+
+            assertTrue("Stop could not progress while read was blocked", record.stopCalled.await(1, TimeUnit.SECONDS))
+            stop.get(1, TimeUnit.SECONDS)
+            assertEquals(4, read.get(1, TimeUnit.SECONDS))
+            assertEquals(1, record.stopCalls.get())
+        } finally {
+            record.allowReadReturn.countDown()
+            executor.shutdownNow()
+            source.close()
+        }
+    }
+
+    @Test(timeout = 5_000)
+    fun closeWaitsForInFlightReadBeforeReleasingExactlyOnce() {
+        val record = BlockingAudioRecord(unblockReadOnStop = false)
+        val source = AndroidPlaybackCaptureSource(record)
+        val executor = Executors.newFixedThreadPool(2)
+        source.start()
+
+        try {
+            val read = executor.submit<Int> { source.read(ByteArray(4), 0, 4) }
+            assertTrue("Read did not enter the blocking facade", record.readEntered.await(1, TimeUnit.SECONDS))
+
+            val close = executor.submit { source.close() }
+
+            assertTrue("Close did not attempt stop while read was blocked", record.stopCalled.await(1, TimeUnit.SECONDS))
+            assertFalse("Close returned before the in-flight read exited", close.isDone)
+            assertEquals(0, record.releaseCalls.get())
+
+            record.allowReadReturn.countDown()
+            assertEquals(4, read.get(1, TimeUnit.SECONDS))
+            close.get(1, TimeUnit.SECONDS)
+            source.close()
+            assertEquals(1, record.stopCalls.get())
+            assertEquals(1, record.releaseCalls.get())
+        } finally {
+            record.allowReadReturn.countDown()
+            executor.shutdownNow()
+        }
+    }
+
     private class FakeAudioRecord(
         override val initialized: Boolean = true,
         private val readResults: ArrayDeque<Int> = ArrayDeque(listOf(4)),
@@ -188,6 +246,35 @@ class PlaybackCaptureContractTest {
         override fun release() {
             releaseCalls++
             releaseFailure?.let { throw it }
+        }
+    }
+
+    private class BlockingAudioRecord(
+        private val unblockReadOnStop: Boolean,
+    ) : AudioRecordFacade {
+        override val initialized = true
+        val readEntered = CountDownLatch(1)
+        val stopCalled = CountDownLatch(1)
+        val allowReadReturn = CountDownLatch(1)
+        val stopCalls = AtomicInteger()
+        val releaseCalls = AtomicInteger()
+
+        override fun startRecording() = Unit
+
+        override fun readBlocking(destination: ByteArray, offset: Int, length: Int): Int {
+            readEntered.countDown()
+            check(allowReadReturn.await(3, TimeUnit.SECONDS)) { "Timed out waiting to finish test read" }
+            return 4
+        }
+
+        override fun stop() {
+            stopCalls.incrementAndGet()
+            stopCalled.countDown()
+            if (unblockReadOnStop) allowReadReturn.countDown()
+        }
+
+        override fun release() {
+            releaseCalls.incrementAndGet()
         }
     }
 }
