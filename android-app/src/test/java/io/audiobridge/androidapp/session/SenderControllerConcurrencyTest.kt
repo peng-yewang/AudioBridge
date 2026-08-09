@@ -21,20 +21,25 @@ class SenderControllerConcurrencyTest {
     @Test(timeout = 30_000)
     fun moreThanOneHundredThousandPatternedFramesStayWholeAndWorkersTerminate() {
         val controlPrefix = "sender-controller-control-concurrency"
-        val ioPrefix = "sender-controller-io-concurrency"
+        val capturePrefix = "sender-controller-capture-concurrency"
+        val senderPrefix = "sender-controller-sender-concurrency"
         val cleanupPrefix = "sender-controller-cleanup-concurrency"
         val controlExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, controlPrefix).apply { isDaemon = false }
         }
         val threadIndex = AtomicInteger()
-        val ioExecutor = Executors.newFixedThreadPool(3) { runnable ->
-            Thread(runnable, "$ioPrefix-${threadIndex.incrementAndGet()}").apply { isDaemon = false }
+        val captureExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "$capturePrefix-${threadIndex.incrementAndGet()}").apply { isDaemon = false }
+        }
+        val senderExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "$senderPrefix-${threadIndex.incrementAndGet()}").apply { isDaemon = false }
         }
         val cleanupExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, cleanupPrefix).apply { isDaemon = false }
         }
         val controlDispatcher = controlExecutor.asCoroutineDispatcher()
-        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val captureDispatcher = captureExecutor.asCoroutineDispatcher()
+        val senderDispatcher = senderExecutor.asCoroutineDispatcher()
         val cleanupDispatcher = cleanupExecutor.asCoroutineDispatcher()
         val capture = PatternCapture(FRAME_COUNT)
         val transport = ValidatingTransport()
@@ -44,7 +49,8 @@ class SenderControllerConcurrencyTest {
                 createTransport = { transport },
                 createCapture = { capture },
                 controlDispatcher = controlDispatcher,
-                ioDispatcher = ioDispatcher,
+                captureDispatcher = captureDispatcher,
+                senderDispatcher = senderDispatcher,
                 cleanupDispatcher = cleanupDispatcher,
                 framePool = pool,
                 workerJoinTimeoutMillis = 2_000,
@@ -60,8 +66,16 @@ class SenderControllerConcurrencyTest {
 
             assertEquals(SenderState.STOPPED, terminal.state)
             assertNull(transport.failure.get())
-            assertTrue("No complete frames were observed", transport.sentFrames.get() > 0)
-            assertTrue(terminal.metrics.droppedFrames >= 0)
+            assertEquals(FRAME_COUNT.toLong(), terminal.metrics.capturedFrames)
+            assertEquals(FRAME_COUNT.toLong() * PCM_BYTES, terminal.metrics.capturedBytes)
+            assertEquals(transport.sentFrames.get().toLong(), terminal.metrics.sentFrames)
+            assertEquals(terminal.metrics.sentFrames * PCM_BYTES, terminal.metrics.sentBytes)
+            assertEquals(terminal.metrics.droppedFrames * PCM_BYTES, terminal.metrics.droppedBytes)
+            assertEquals(
+                "Every published frame must be sent or explicitly dropped",
+                terminal.metrics.capturedFrames,
+                terminal.metrics.sentFrames + terminal.metrics.droppedFrames,
+            )
             assertEquals(4, pool.metrics().freeSlots)
             assertEquals(0, pool.metrics().readySlots)
             assertEquals(1, transport.closeCalls.get())
@@ -69,26 +83,32 @@ class SenderControllerConcurrencyTest {
             assertEquals(1, capture.closeCalls.get())
         } finally {
             controlDispatcher.close()
-            ioDispatcher.close()
+            captureDispatcher.close()
+            senderDispatcher.close()
             cleanupDispatcher.close()
             controlExecutor.shutdown()
-            ioExecutor.shutdown()
+            captureExecutor.shutdown()
+            senderExecutor.shutdown()
             cleanupExecutor.shutdown()
             val controlStoppedGracefully = controlExecutor.awaitTermination(2, TimeUnit.SECONDS)
-            val ioStoppedGracefully = ioExecutor.awaitTermination(2, TimeUnit.SECONDS)
+            val captureStoppedGracefully = captureExecutor.awaitTermination(2, TimeUnit.SECONDS)
+            val senderStoppedGracefully = senderExecutor.awaitTermination(2, TimeUnit.SECONDS)
             val cleanupStoppedGracefully = cleanupExecutor.awaitTermination(2, TimeUnit.SECONDS)
             if (!controlStoppedGracefully) controlExecutor.shutdownNow()
-            if (!ioStoppedGracefully) ioExecutor.shutdownNow()
+            if (!captureStoppedGracefully) captureExecutor.shutdownNow()
+            if (!senderStoppedGracefully) senderExecutor.shutdownNow()
             if (!cleanupStoppedGracefully) cleanupExecutor.shutdownNow()
             assertTrue("Control dispatcher required forced shutdown", controlStoppedGracefully)
-            assertTrue("IO dispatcher required forced shutdown", ioStoppedGracefully)
+            assertTrue("Capture dispatcher required forced shutdown", captureStoppedGracefully)
+            assertTrue("Sender dispatcher required forced shutdown", senderStoppedGracefully)
             assertTrue("Cleanup dispatcher required forced shutdown", cleanupStoppedGracefully)
         }
 
         val leaked = Thread.getAllStackTraces().keys.filter { thread ->
             thread.isAlive && (
                 thread.name.startsWith(controlPrefix) ||
-                    thread.name.startsWith(ioPrefix) ||
+                    thread.name.startsWith(capturePrefix) ||
+                    thread.name.startsWith(senderPrefix) ||
                     thread.name.startsWith(cleanupPrefix)
                 )
         }
@@ -125,7 +145,6 @@ class SenderControllerConcurrencyTest {
                 destination[index + 3] = b3
                 index += 4
             }
-            if (nextId == frameCount) generated.countDown()
             return destination.size
         }
 
@@ -181,6 +200,7 @@ class SenderControllerConcurrencyTest {
 
     companion object {
         private const val FRAME_COUNT = 100_001
+        private const val PCM_BYTES = 3_840L
         private const val PATTERN_MASK = 0x5A5A5A5A
     }
 }

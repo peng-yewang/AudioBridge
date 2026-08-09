@@ -16,8 +16,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.coroutines.CoroutineContext
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
@@ -25,6 +24,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -32,14 +32,107 @@ import org.junit.Test
 
 class SenderControllerTest {
     @Test
-    fun dependenciesRejectAWorkerDispatcherReusedForBlockingCleanup() {
-        assertThrows(IllegalArgumentException::class.java) {
-            SenderDependencies(
-                createTransport = { error("unused") },
-                createCapture = { error("unused") },
-                ioDispatcher = Dispatchers.IO,
-                cleanupDispatcher = Dispatchers.IO,
-            )
+    fun dependenciesRejectDifferentCaptureAndCleanupWrappersOverTheSameExecutor() {
+        val sharedExecutor = Executors.newSingleThreadExecutor()
+        val controlExecutor = Executors.newSingleThreadExecutor()
+        val senderExecutor = Executors.newSingleThreadExecutor()
+        val captureDispatcher = sharedExecutor.asCoroutineDispatcher()
+        val cleanupDispatcher = sharedExecutor.asCoroutineDispatcher()
+        val controlDispatcher = controlExecutor.asCoroutineDispatcher()
+        val senderDispatcher = senderExecutor.asCoroutineDispatcher()
+
+        try {
+            assertThrows(IllegalArgumentException::class.java) {
+                SenderDependencies(
+                    createTransport = { error("unused") },
+                    createCapture = { error("unused") },
+                    controlDispatcher = controlDispatcher,
+                    captureDispatcher = captureDispatcher,
+                    senderDispatcher = senderDispatcher,
+                    cleanupDispatcher = cleanupDispatcher,
+                )
+            }
+        } finally {
+            captureDispatcher.close()
+            cleanupDispatcher.close()
+            controlDispatcher.close()
+            senderDispatcher.close()
+            sharedExecutor.shutdownNow()
+            controlExecutor.shutdownNow()
+            senderExecutor.shutdownNow()
+            assertTrue(sharedExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(controlExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(senderExecutor.awaitTermination(2, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun dependenciesRejectDifferentControlAndCaptureWrappersOverTheSameExecutor() {
+        val sharedExecutor = Executors.newSingleThreadExecutor()
+        val senderExecutor = Executors.newSingleThreadExecutor()
+        val cleanupExecutor = Executors.newSingleThreadExecutor()
+        val controlDispatcher = sharedExecutor.asCoroutineDispatcher()
+        val captureDispatcher = sharedExecutor.asCoroutineDispatcher()
+        val senderDispatcher = senderExecutor.asCoroutineDispatcher()
+        val cleanupDispatcher = cleanupExecutor.asCoroutineDispatcher()
+
+        try {
+            assertThrows(IllegalArgumentException::class.java) {
+                SenderDependencies(
+                    createTransport = { error("unused") },
+                    createCapture = { error("unused") },
+                    controlDispatcher = controlDispatcher,
+                    captureDispatcher = captureDispatcher,
+                    senderDispatcher = senderDispatcher,
+                    cleanupDispatcher = cleanupDispatcher,
+                )
+            }
+        } finally {
+            controlDispatcher.close()
+            captureDispatcher.close()
+            senderDispatcher.close()
+            cleanupDispatcher.close()
+            sharedExecutor.shutdownNow()
+            senderExecutor.shutdownNow()
+            cleanupExecutor.shutdownNow()
+            assertTrue(sharedExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(senderExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(cleanupExecutor.awaitTermination(2, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun dependenciesRejectDifferentCaptureAndSenderWrappersOverTheSameExecutor() {
+        val sharedExecutor = Executors.newSingleThreadExecutor()
+        val controlExecutor = Executors.newSingleThreadExecutor()
+        val cleanupExecutor = Executors.newSingleThreadExecutor()
+        val captureDispatcher = sharedExecutor.asCoroutineDispatcher()
+        val senderDispatcher = sharedExecutor.asCoroutineDispatcher()
+        val controlDispatcher = controlExecutor.asCoroutineDispatcher()
+        val cleanupDispatcher = cleanupExecutor.asCoroutineDispatcher()
+
+        try {
+            assertThrows(IllegalArgumentException::class.java) {
+                SenderDependencies(
+                    createTransport = { error("unused") },
+                    createCapture = { error("unused") },
+                    controlDispatcher = controlDispatcher,
+                    captureDispatcher = captureDispatcher,
+                    senderDispatcher = senderDispatcher,
+                    cleanupDispatcher = cleanupDispatcher,
+                )
+            }
+        } finally {
+            captureDispatcher.close()
+            senderDispatcher.close()
+            controlDispatcher.close()
+            cleanupDispatcher.close()
+            sharedExecutor.shutdownNow()
+            controlExecutor.shutdownNow()
+            cleanupExecutor.shutdownNow()
+            assertTrue(sharedExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(controlExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(cleanupExecutor.awaitTermination(2, TimeUnit.SECONDS))
         }
     }
 
@@ -136,6 +229,10 @@ class SenderControllerTest {
 
         assertEquals(SenderState.STOPPED, terminal.state)
         assertTrue("Expected overflow drops", terminal.metrics.droppedFrames > 0)
+        assertEquals(
+            terminal.metrics.capturedFrames,
+            terminal.metrics.sentFrames + terminal.metrics.droppedFrames,
+        )
         assertEquals(terminal.metrics.droppedFrames * 3_840, terminal.metrics.droppedBytes)
         assertTrue(terminal.metrics.queueWatermark in 1..4)
         assertEquals(4, pool.metrics().freeSlots)
@@ -217,6 +314,43 @@ class SenderControllerTest {
     }
 
     @Test(timeout = 10_000)
+    fun captureRejectsAReadThatIsNotFrameAligned() {
+        assertInvalidCaptureRead(2)
+    }
+
+    @Test(timeout = 10_000)
+    fun captureRejectsANegativeRead() {
+        assertInvalidCaptureRead(-4)
+    }
+
+    @Test(timeout = 10_000)
+    fun captureRejectsAReadLargerThanTheRequestedBufferRegion() {
+        assertInvalidCaptureRead(3_844)
+    }
+
+    @Test(timeout = 10_000)
+    fun captureReadSelfCancellationIsATerminalFailure() = withController {
+        val failure = CancellationException("capture canceled itself")
+        val capture = ScriptedCapture(emptyList(), readFailure = failure)
+        val transport = FakeTransport()
+        val controller = controller(capture, transport)
+
+        controller.start(CONFIG)
+        val observed = runBlocking { controller.awaitTermination(500) }
+        if (observed == null) {
+            controller.requestStop(SenderStopReason.USER_REQUEST)
+            runBlocking { controller.awaitTermination(3_000) }
+        }
+
+        assertNotNull("Self-cancellation was swallowed", observed)
+        val terminal = requireNotNull(observed)
+        assertEquals(SenderState.FAILED, terminal.state)
+        assertEquals(SenderFailureCategory.UNEXPECTED_INTERNAL, terminal.failureCategory)
+        assertSame(failure, terminal.failureCause)
+        assertReleasedExactlyOnce(capture, transport)
+    }
+
+    @Test(timeout = 10_000)
     fun sendFailureIsTheVisibleConnectionFailureAndCountsTransportFailure() = withController {
         val failure = TransportException(TransportException.Kind.NETWORK, "send failed")
         val capture = ScriptedCapture(listOf(patternedFrame(21)))
@@ -230,6 +364,31 @@ class SenderControllerTest {
         assertEquals(SenderFailureCategory.CONNECTION, terminal.failureCategory)
         assertSame(failure, terminal.failureCause)
         assertEquals(1L, terminal.metrics.transportFailures)
+        assertEquals(1L, terminal.metrics.capturedFrames)
+        assertEquals(0L, terminal.metrics.sentFrames)
+        assertEquals(1L, terminal.metrics.droppedFrames)
+        assertReleasedExactlyOnce(capture, transport)
+    }
+
+    @Test(timeout = 10_000)
+    fun sendSelfCancellationIsATerminalFailure() = withController {
+        val failure = CancellationException("send canceled itself")
+        val capture = ScriptedCapture(listOf(patternedFrame(22)))
+        val transport = FakeTransport(sendFailure = failure)
+        val controller = controller(capture, transport)
+
+        controller.start(CONFIG)
+        val observed = runBlocking { controller.awaitTermination(500) }
+        if (observed == null) {
+            controller.requestStop(SenderStopReason.USER_REQUEST)
+            runBlocking { controller.awaitTermination(3_000) }
+        }
+
+        assertNotNull("Self-cancellation was swallowed", observed)
+        val terminal = requireNotNull(observed)
+        assertEquals(SenderState.FAILED, terminal.state)
+        assertEquals(SenderFailureCategory.UNEXPECTED_INTERNAL, terminal.failureCategory)
+        assertSame(failure, terminal.failureCause)
         assertReleasedExactlyOnce(capture, transport)
     }
 
@@ -271,12 +430,78 @@ class SenderControllerTest {
     }
 
     @Test(timeout = 10_000)
-    fun dedicatedCleanupDispatcherUnblocksHandshakeWhenWorkerIoHasOneLane() {
+    fun nonresponsiveHandshakeDefersResetAndTerminationUntilLifecycleActuallyExits() = withController {
+        val pool = poolWithResetMarker()
+        val capture = ScriptedCapture(emptyList())
+        val transport = NonresponsiveHandshakeTransport()
+        val controller = controller(
+            capture,
+            transport,
+            pool,
+            workerJoinTimeoutMillis = 50,
+        )
+
+        controller.start(CONFIG)
+        assertTrue("Lifecycle did not enter handshake", transport.connectEntered.await(3, TimeUnit.SECONDS))
+        controller.requestStop(SenderStopReason.USER_REQUEST)
+        assertTrue("Cleanup did not close capture", capture.closeEntered.await(3, TimeUnit.SECONDS))
+        try {
+            assertNull(runBlocking { controller.awaitTermination(200) })
+            assertEquals(SenderState.STOPPING, controller.snapshot.state)
+            assertEquals("Pool reset before lifecycle exit", 1L, pool.metrics().contentionDroppedFrames)
+        } finally {
+            transport.allowConnectReturn.countDown()
+        }
+
+        val terminal = requireNotNull(runBlocking { controller.awaitTermination(3_000) })
+        assertEquals(SenderState.FAILED, terminal.state)
+        assertEquals(1, transport.closeCalls.get())
+        assertEquals(1, capture.stopCalls.get())
+        assertEquals(1, capture.closeCalls.get())
+        assertEquals(4, pool.metrics().freeSlots)
+    }
+
+    @Test(timeout = 10_000)
+    fun nonresponsiveCaptureStartDefersResetAndTerminationUntilLifecycleActuallyExits() = withController {
+        val pool = poolWithResetMarker()
+        val capture = NonresponsiveCaptureStart()
+        val transport = FakeTransport()
+        val controller = controller(
+            capture,
+            transport,
+            pool,
+            workerJoinTimeoutMillis = 50,
+        )
+
+        controller.start(CONFIG)
+        assertTrue("Lifecycle did not enter capture start", capture.startEntered.await(3, TimeUnit.SECONDS))
+        controller.requestStop(SenderStopReason.USER_REQUEST)
+        assertTrue("Cleanup did not close capture", capture.closeEntered.await(3, TimeUnit.SECONDS))
+        try {
+            assertNull(runBlocking { controller.awaitTermination(200) })
+            assertEquals(SenderState.STOPPING, controller.snapshot.state)
+            assertEquals("Pool reset before lifecycle exit", 1L, pool.metrics().contentionDroppedFrames)
+        } finally {
+            capture.allowStartReturn.countDown()
+        }
+
+        val terminal = requireNotNull(runBlocking { controller.awaitTermination(3_000) })
+        assertEquals(SenderState.FAILED, terminal.state)
+        assertEquals(1, transport.closeCalls.get())
+        assertEquals(1, capture.stopCalls.get())
+        assertEquals(1, capture.closeCalls.get())
+        assertEquals(4, pool.metrics().freeSlots)
+    }
+
+    @Test(timeout = 10_000)
+    fun dedicatedCleanupDispatcherUnblocksHandshakeWhenCaptureLaneIsOccupied() {
         val controlExecutor = Executors.newSingleThreadExecutor()
-        val workerIoExecutor = Executors.newSingleThreadExecutor()
+        val captureExecutor = Executors.newSingleThreadExecutor()
+        val senderExecutor = Executors.newSingleThreadExecutor()
         val cleanupExecutor = Executors.newSingleThreadExecutor()
         val controlDispatcher = controlExecutor.asCoroutineDispatcher()
-        val workerIoDispatcher = workerIoExecutor.asCoroutineDispatcher()
+        val captureDispatcher = captureExecutor.asCoroutineDispatcher()
+        val senderDispatcher = senderExecutor.asCoroutineDispatcher()
         val cleanupDispatcher = cleanupExecutor.asCoroutineDispatcher()
         val capture = ScriptedCapture(emptyList())
         val transport = FakeTransport(blockNegotiation = true)
@@ -285,7 +510,8 @@ class SenderControllerTest {
                 createTransport = { transport },
                 createCapture = { capture },
                 controlDispatcher = controlDispatcher,
-                ioDispatcher = workerIoDispatcher,
+                captureDispatcher = captureDispatcher,
+                senderDispatcher = senderDispatcher,
                 cleanupDispatcher = cleanupDispatcher,
                 workerJoinTimeoutMillis = 500,
                 readyPollTimeoutMillis = 5,
@@ -294,7 +520,7 @@ class SenderControllerTest {
 
         try {
             controller.start(CONFIG)
-            assertTrue("Handshake did not occupy the only worker IO lane", transport.connectEntered.await(3, TimeUnit.SECONDS))
+            assertTrue("Handshake did not occupy the capture/setup lane", transport.connectEntered.await(3, TimeUnit.SECONDS))
             controller.requestStop(SenderStopReason.USER_REQUEST)
             val terminal = requireNotNull(runBlocking { controller.awaitTermination(3_000) })
 
@@ -302,15 +528,68 @@ class SenderControllerTest {
             assertReleasedExactlyOnce(capture, transport)
         } finally {
             controlDispatcher.close()
-            workerIoDispatcher.close()
+            captureDispatcher.close()
+            senderDispatcher.close()
             cleanupDispatcher.close()
             controlExecutor.shutdownNow()
-            workerIoExecutor.shutdownNow()
+            captureExecutor.shutdownNow()
+            senderExecutor.shutdownNow()
             cleanupExecutor.shutdownNow()
             assertTrue(controlExecutor.awaitTermination(2, TimeUnit.SECONDS))
-            assertTrue(workerIoExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(captureExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(senderExecutor.awaitTermination(2, TimeUnit.SECONDS))
             assertTrue(cleanupExecutor.awaitTermination(2, TimeUnit.SECONDS))
         }
+    }
+
+    @Test(timeout = 10_000)
+    fun singleLaneCaptureWorkCannotStarveSendingAfterACompleteFrameIsPublished() {
+        val controlExecutor = Executors.newSingleThreadExecutor()
+        val captureExecutor = Executors.newSingleThreadExecutor()
+        val senderExecutor = Executors.newSingleThreadExecutor()
+        val cleanupExecutor = Executors.newSingleThreadExecutor()
+        val controlDispatcher = controlExecutor.asCoroutineDispatcher()
+        val captureDispatcher = captureExecutor.asCoroutineDispatcher()
+        val senderDispatcher = senderExecutor.asCoroutineDispatcher()
+        val cleanupDispatcher = cleanupExecutor.asCoroutineDispatcher()
+        val capture = ScriptedCapture(listOf(patternedFrame(63)))
+        val transport = FakeTransport(expectedSends = 1)
+        val controller = SenderController(
+            SenderDependencies(
+                createTransport = { transport },
+                createCapture = { capture },
+                controlDispatcher = controlDispatcher,
+                captureDispatcher = captureDispatcher,
+                senderDispatcher = senderDispatcher,
+                cleanupDispatcher = cleanupDispatcher,
+                readyPollTimeoutMillis = 5,
+            ),
+        )
+        var streamed = false
+
+        try {
+            controller.start(CONFIG)
+            streamed = transport.sent.await(1, TimeUnit.SECONDS)
+        } finally {
+            controller.requestStop(SenderStopReason.USER_REQUEST)
+            requireNotNull(runBlocking { controller.awaitTermination(3_000) })
+            controlDispatcher.close()
+            captureDispatcher.close()
+            senderDispatcher.close()
+            cleanupDispatcher.close()
+            controlExecutor.shutdownNow()
+            captureExecutor.shutdownNow()
+            senderExecutor.shutdownNow()
+            cleanupExecutor.shutdownNow()
+            assertTrue(controlExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(captureExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(senderExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(cleanupExecutor.awaitTermination(2, TimeUnit.SECONDS))
+        }
+
+        assertTrue("Sender was starved behind a blocking capture read", streamed)
+        assertArrayEquals(patternedFrame(63), transport.frames.single())
+        assertReleasedExactlyOnce(capture, transport)
     }
 
     @Test(timeout = 10_000)
@@ -344,23 +623,73 @@ class SenderControllerTest {
     @Test(timeout = 5_000)
     fun immediateStopCannotOvertakeTheLifecycleOnAMultithreadedControlDispatcher() {
         FirstDispatchGate().use { controlDispatcher ->
-            val controller = SenderController(
-                SenderDependencies(
-                    createTransport = { error("Transport must not be created after immediate stop") },
-                    createCapture = { error("Capture must not be created after immediate stop") },
-                    controlDispatcher = controlDispatcher,
-                    ioDispatcher = Dispatchers.IO,
-                ),
-            )
+            val captureExecutor = Executors.newSingleThreadExecutor()
+            val senderExecutor = Executors.newSingleThreadExecutor()
+            val cleanupExecutor = Executors.newSingleThreadExecutor()
+            val captureDispatcher = captureExecutor.asCoroutineDispatcher()
+            val senderDispatcher = senderExecutor.asCoroutineDispatcher()
+            val cleanupDispatcher = cleanupExecutor.asCoroutineDispatcher()
+            try {
+                val controller = SenderController(
+                    SenderDependencies(
+                        createTransport = { error("Transport must not be created after immediate stop") },
+                        createCapture = { error("Capture must not be created after immediate stop") },
+                        controlDispatcher = controlDispatcher,
+                        captureDispatcher = captureDispatcher,
+                        senderDispatcher = senderDispatcher,
+                        cleanupDispatcher = cleanupDispatcher,
+                    ),
+                )
 
-            controller.start(CONFIG)
-            assertTrue(controlDispatcher.firstDispatch.await(1, TimeUnit.SECONDS))
-            controller.requestStop(SenderStopReason.USER_REQUEST)
-            controlDispatcher.releaseFirst()
+                controller.start(CONFIG)
+                assertTrue(controlDispatcher.firstDispatch.await(1, TimeUnit.SECONDS))
+                controller.requestStop(SenderStopReason.USER_REQUEST)
+                controlDispatcher.releaseFirst()
 
-            val terminal = requireNotNull(runBlocking { controller.awaitTermination(1_000) })
-            assertEquals(SenderState.STOPPED, terminal.state)
+                val terminal = requireNotNull(runBlocking { controller.awaitTermination(1_000) })
+                assertEquals(SenderState.STOPPED, terminal.state)
+            } finally {
+                captureDispatcher.close()
+                senderDispatcher.close()
+                cleanupDispatcher.close()
+                captureExecutor.shutdownNow()
+                senderExecutor.shutdownNow()
+                cleanupExecutor.shutdownNow()
+                assertTrue(captureExecutor.awaitTermination(2, TimeUnit.SECONDS))
+                assertTrue(senderExecutor.awaitTermination(2, TimeUnit.SECONDS))
+                assertTrue(cleanupExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            }
         }
+    }
+
+    @Test(timeout = 10_000)
+    fun concurrentStopCannotEnterCleanupBeforeStartIsPublishedAndAdmitted() = withController {
+        val lifecycleAdmitted = CountDownLatch(1)
+        val allowStartToReturn = CountDownLatch(1)
+        val capture = ScriptedCapture(emptyList())
+        val transport = FakeTransport()
+        val controller = controllerWithLifecycleAdmissionHook(capture, transport) {
+            lifecycleAdmitted.countDown()
+            check(allowStartToReturn.await(3, TimeUnit.SECONDS)) {
+                "Timed out waiting to return from start admission"
+            }
+        }
+        val startExecutor = Executors.newSingleThreadExecutor()
+        val startFuture = startExecutor.submit { controller.start(CONFIG) }
+
+        val observed = try {
+            assertTrue("Start did not reach the admission gate", lifecycleAdmitted.await(1, TimeUnit.SECONDS))
+            controller.requestStop(SenderStopReason.USER_REQUEST)
+            runBlocking { controller.awaitTermination(1_000) }
+        } finally {
+            allowStartToReturn.countDown()
+            startFuture.get(2, TimeUnit.SECONDS)
+            startExecutor.shutdownNow()
+            assertTrue(startExecutor.awaitTermination(2, TimeUnit.SECONDS))
+        }
+
+        assertNotNull("Accepted stop was lost while the lifecycle was admitted", observed)
+        assertEquals(SenderState.STOPPED, requireNotNull(observed).state)
     }
 
     @Test(timeout = 10_000)
@@ -445,17 +774,38 @@ class SenderControllerTest {
         private val controlExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "sender-controller-control-unit").apply { isDaemon = false }
         }
-        private val ioExecutor = Executors.newFixedThreadPool(3) { runnable ->
-            Thread(runnable, "sender-controller-io-unit-${THREAD_SEQUENCE.incrementAndGet()}").apply {
-                isDaemon = false
-            }
+        private val captureExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "sender-controller-capture-unit").apply { isDaemon = false }
+        }
+        private val senderExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "sender-controller-sender-unit").apply { isDaemon = false }
         }
         private val cleanupExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "sender-controller-cleanup-unit").apply { isDaemon = false }
         }
         private val controlDispatcher: ExecutorCoroutineDispatcher = controlExecutor.asCoroutineDispatcher()
-        private val ioDispatcher: ExecutorCoroutineDispatcher = ioExecutor.asCoroutineDispatcher()
+        private val captureDispatcher: ExecutorCoroutineDispatcher = captureExecutor.asCoroutineDispatcher()
+        private val senderDispatcher: ExecutorCoroutineDispatcher = senderExecutor.asCoroutineDispatcher()
         private val cleanupDispatcher: ExecutorCoroutineDispatcher = cleanupExecutor.asCoroutineDispatcher()
+
+        private fun dependencies(
+            capture: PlaybackCaptureSource,
+            transport: SenderTransport,
+            pool: PcmFramePool = PcmFramePool(),
+            createCapture: () -> PlaybackCaptureSource = { capture },
+            workerJoinTimeoutMillis: Long = 1_000,
+        ): SenderDependencies =
+            SenderDependencies(
+                createTransport = { transport },
+                createCapture = createCapture,
+                controlDispatcher = controlDispatcher,
+                captureDispatcher = captureDispatcher,
+                senderDispatcher = senderDispatcher,
+                cleanupDispatcher = cleanupDispatcher,
+                framePool = pool,
+                workerJoinTimeoutMillis = workerJoinTimeoutMillis,
+                readyPollTimeoutMillis = 5,
+            )
 
         fun controller(
             capture: PlaybackCaptureSource,
@@ -463,29 +813,31 @@ class SenderControllerTest {
             pool: PcmFramePool = PcmFramePool(),
             createCapture: () -> PlaybackCaptureSource = { capture },
             workerJoinTimeoutMillis: Long = 1_000,
-        ): SenderController =
-            SenderController(
-                SenderDependencies(
-                    createTransport = { transport },
-                    createCapture = createCapture,
-                    controlDispatcher = controlDispatcher,
-                    ioDispatcher = ioDispatcher,
-                    cleanupDispatcher = cleanupDispatcher,
-                    framePool = pool,
-                    workerJoinTimeoutMillis = workerJoinTimeoutMillis,
-                    readyPollTimeoutMillis = 5,
-                ),
-            )
+        ): SenderController = SenderController(
+            dependencies(capture, transport, pool, createCapture, workerJoinTimeoutMillis),
+        )
+
+        fun controllerWithLifecycleAdmissionHook(
+            capture: PlaybackCaptureSource,
+            transport: SenderTransport,
+            beforeLifecycleStart: () -> Unit,
+        ): SenderController = SenderController.withLifecycleAdmissionHook(
+            dependencies(capture, transport),
+            beforeLifecycleStart,
+        )
 
         override fun close() {
             controlDispatcher.close()
-            ioDispatcher.close()
+            captureDispatcher.close()
+            senderDispatcher.close()
             cleanupDispatcher.close()
             controlExecutor.shutdownNow()
-            ioExecutor.shutdownNow()
+            captureExecutor.shutdownNow()
+            senderExecutor.shutdownNow()
             cleanupExecutor.shutdownNow()
             assertTrue(controlExecutor.awaitTermination(2, TimeUnit.SECONDS))
-            assertTrue(ioExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(captureExecutor.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(senderExecutor.awaitTermination(2, TimeUnit.SECONDS))
             assertTrue(cleanupExecutor.awaitTermination(2, TimeUnit.SECONDS))
         }
     }
@@ -568,6 +920,32 @@ class SenderControllerTest {
                 }
             }
             return true
+        }
+    }
+
+    private class InvalidReadCapture(
+        private val result: Int,
+    ) : PlaybackCaptureSource {
+        val readCalls = AtomicInteger()
+        val startCalls = AtomicInteger()
+        val stopCalls = AtomicInteger()
+        val closeCalls = AtomicInteger()
+
+        override fun start() {
+            startCalls.incrementAndGet()
+        }
+
+        override fun read(destination: ByteArray, offset: Int, length: Int): Int {
+            check(readCalls.incrementAndGet() == 1) { "Invalid read result was not rejected immediately" }
+            return result
+        }
+
+        override fun stop() {
+            stopCalls.incrementAndGet()
+        }
+
+        override fun close() {
+            closeCalls.incrementAndGet()
         }
     }
 
@@ -688,10 +1066,51 @@ class SenderControllerTest {
         }
     }
 
-    private class FirstDispatchGate : CoroutineDispatcher(), AutoCloseable {
+    private class NonresponsiveHandshakeTransport : SenderTransport {
+        val connectEntered = CountDownLatch(1)
+        val allowConnectReturn = CountDownLatch(1)
+        val closeCalls = AtomicInteger()
+
+        override fun connectAndNegotiate() {
+            connectEntered.countDown()
+            check(allowConnectReturn.await(3, TimeUnit.SECONDS)) { "Timed out waiting to finish handshake" }
+        }
+
+        override fun sendPcm(pcmBytes: ByteArray, length: Int) = error("Send must not start")
+
+        override fun close() {
+            closeCalls.incrementAndGet()
+        }
+    }
+
+    private class NonresponsiveCaptureStart : PlaybackCaptureSource {
+        val startEntered = CountDownLatch(1)
+        val allowStartReturn = CountDownLatch(1)
+        val closeEntered = CountDownLatch(1)
+        val stopCalls = AtomicInteger()
+        val closeCalls = AtomicInteger()
+
+        override fun start() {
+            startEntered.countDown()
+            check(allowStartReturn.await(3, TimeUnit.SECONDS)) { "Timed out waiting to finish capture start" }
+        }
+
+        override fun read(destination: ByteArray, offset: Int, length: Int): Int = error("Read must not start")
+
+        override fun stop() {
+            stopCalls.incrementAndGet()
+        }
+
+        override fun close() {
+            closeCalls.incrementAndGet()
+            closeEntered.countDown()
+        }
+    }
+
+    private class FirstDispatchGate : ExecutorCoroutineDispatcher() {
         private val first = AtomicBoolean(true)
         private val held = AtomicReference<Runnable?>()
-        private val executor = Executors.newSingleThreadExecutor { runnable ->
+        override val executor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "sender-controller-reordering-control").apply { isDaemon = false }
         }
         val firstDispatch = CountDownLatch(1)
@@ -718,13 +1137,47 @@ class SenderControllerTest {
 
     companion object {
         private val CONFIG = TransportConfig("receiver.test", 42_000)
-        private val THREAD_SEQUENCE = AtomicInteger()
 
         private fun <T> withController(block: ControllerFixture.() -> T): T =
             ControllerFixture().use(block)
 
         private fun patternedFrame(id: Int): ByteArray =
             ByteArray(3_840) { index -> ((id ushr ((index and 3) * 8)) and 0xFF).toByte() }
+
+        private fun poolWithResetMarker(): PcmFramePool =
+            PcmFramePool().also { pool ->
+                val captureOwned = List(PcmFramePool.CAPACITY_SLOTS) {
+                    requireNotNull(pool.acquireForCapture())
+                }
+                assertNull(pool.acquireForCapture())
+                captureOwned.forEach(pool::releaseFromCapture)
+            }
+
+        private fun assertInvalidCaptureRead(result: Int) {
+            withController {
+                val capture = InvalidReadCapture(result)
+                val transport = FakeTransport()
+                val controller = controller(capture, transport)
+
+                controller.start(CONFIG)
+                val observed = runBlocking { controller.awaitTermination(500) }
+                if (observed == null) {
+                    controller.requestStop(SenderStopReason.USER_REQUEST)
+                    runBlocking { controller.awaitTermination(3_000) }
+                }
+
+                assertNotNull("Invalid read $result did not terminate capture", observed)
+                val terminal = requireNotNull(observed)
+                assertEquals(SenderState.FAILED, terminal.state)
+                assertEquals(SenderFailureCategory.CAPTURE_CAPABILITY, terminal.failureCategory)
+                assertTrue(terminal.failureCause is CaptureException)
+                assertEquals(1, capture.readCalls.get())
+                assertEquals(0, transport.frames.size)
+                assertEquals(1, transport.closeCalls.get())
+                assertEquals(1, capture.stopCalls.get())
+                assertEquals(1, capture.closeCalls.get())
+            }
+        }
 
         private fun synchronizedList(): MutableList<String> =
             Collections.synchronizedList(mutableListOf())

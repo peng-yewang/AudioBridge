@@ -11,8 +11,10 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -26,9 +28,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-class SenderController(
+class SenderController private constructor(
     private val dependencies: SenderDependencies,
+    private val beforeLifecycleStart: () -> Unit,
 ) {
+    constructor(dependencies: SenderDependencies) : this(dependencies, {})
+
     private val stateMachine = SenderStateMachine()
     private val controlDispatcher = dependencies.controlDispatcher.limitedParallelism(1)
     private val scope = CoroutineScope(
@@ -49,6 +54,9 @@ class SenderController(
     private var capture: PlaybackCaptureSource? = null
 
     @Volatile
+    private var lifecycleWorker: Job? = null
+
+    @Volatile
     private var captureWorker: Job? = null
 
     @Volatile
@@ -65,15 +73,27 @@ class SenderController(
         get() = snapshots.value
 
     fun start(config: TransportConfig) {
-        check(started.compareAndSet(false, true)) { "SenderController can only be started once" }
-        scope.launch(CoroutineName(LIFECYCLE_NAME)) {
-            runLifecycle(config)
+        val worker = synchronized(resourcesLock) {
+            check(!started.get()) { "SenderController can only be started once" }
+            publish(SenderEvent.StartRequested)
+            scope.launch(CoroutineName(LIFECYCLE_NAME), start = CoroutineStart.LAZY) {
+                runLifecycle(config)
+            }.also {
+                lifecycleWorker = it
+                started.set(true)
+            }
         }
+        beforeLifecycleStart()
+        worker.start()
     }
 
     fun requestStop(reason: SenderStopReason) {
-        if (!started.get() || termination.isCompleted) return
-        if (terminalDecision.compareAndSet(null, StopDecision(reason))) {
+        val accepted = synchronized(resourcesLock) {
+            started.get() &&
+                !termination.isCompleted &&
+                terminalDecision.compareAndSet(null, StopDecision(reason))
+        }
+        if (accepted) {
             scheduleCleanup()
         }
     }
@@ -85,7 +105,6 @@ class SenderController(
 
     private suspend fun runLifecycle(config: TransportConfig) {
         try {
-            publish(SenderEvent.StartRequested)
             if (shouldStop()) {
                 scheduleCleanup()
                 return
@@ -115,10 +134,10 @@ class SenderController(
                 if (cleanupStarted || shouldStop()) {
                     false
                 } else {
-                    captureWorker = launchWorker(CAPTURE_WORKER_NAME) {
+                    captureWorker = launchWorker(CAPTURE_WORKER_NAME, dependencies.captureDispatcher) {
                         captureLoop(sessionCapture)
                     }
-                    senderWorker = launchWorker(SENDER_WORKER_NAME) {
+                    senderWorker = launchWorker(SENDER_WORKER_NAME, dependencies.senderDispatcher) {
                         senderLoop(sessionTransport)
                     }
                     true
@@ -132,12 +151,18 @@ class SenderController(
         }
     }
 
-    private fun launchWorker(name: String, operation: suspend () -> Unit): Job =
-        scope.launch(dependencies.ioDispatcher + CoroutineName(name)) {
+    private fun launchWorker(
+        name: String,
+        dispatcher: CoroutineDispatcher,
+        operation: suspend () -> Unit,
+    ): Job =
+        scope.launch(dispatcher + CoroutineName(name)) {
             try {
                 operation()
-            } catch (_: CancellationException) {
-                // Cleanup owns cancellation and the terminal transition.
+            } catch (failure: CancellationException) {
+                if (!shouldStop()) {
+                    recordFailure(failure)
+                }
             } catch (failure: Throwable) {
                 if (!shouldStop()) {
                     recordFailure(failure)
@@ -147,15 +172,12 @@ class SenderController(
 
     private suspend fun captureLoop(source: PlaybackCaptureSource) {
         var observedOverflow = 0L
-        var observedContention = 0L
         while (currentCoroutineContext().isActive && !shouldStop()) {
             val slot = dependencies.framePool.acquireForCapture()
             val poolAfterAcquire = dependencies.framePool.metrics()
             val newOverflow = poolAfterAcquire.overflowDroppedFrames - observedOverflow
-            val newContention = poolAfterAcquire.contentionDroppedFrames - observedContention
             observedOverflow = poolAfterAcquire.overflowDroppedFrames
-            observedContention = poolAfterAcquire.contentionDroppedFrames
-            recordDrops(newOverflow + newContention)
+            recordDrops(newOverflow)
             if (slot == null) {
                 Thread.yield()
                 continue
@@ -167,6 +189,11 @@ class SenderController(
                 while (offset < PcmFrameSlot.PCM_BYTE_COUNT && !shouldStop()) {
                     val requested = PcmFrameSlot.PCM_BYTE_COUNT - offset
                     val count = source.read(slot.pcmBytes, offset, requested)
+                    if (count !in 0..requested || count % PCM_FRAME_BYTES != 0) {
+                        throw CaptureException(
+                            "Playback capture returned invalid byte count $count for request $requested",
+                        )
+                    }
                     if (count < requested) stateMachine.metrics.recordShortRead()
                     if (count == 0) {
                         Thread.yield()
@@ -195,6 +222,7 @@ class SenderController(
                 stateMachine.metrics.recordSent(PcmFrameSlot.PCM_BYTE_COUNT)
             } catch (failure: Throwable) {
                 sendFailure = failure
+                recordDrops(1)
                 throw failure
             } finally {
                 try {
@@ -235,9 +263,11 @@ class SenderController(
     }
 
     private suspend fun cleanup() {
+        val currentWorker = currentCoroutineContext()[Job]
         val workers = synchronized(resourcesLock) {
             cleanupStarted = true
-            listOfNotNull(captureWorker, senderWorker)
+            listOfNotNull(lifecycleWorker, captureWorker, senderWorker)
+                .filterNot { worker -> worker === currentWorker }
         }
 
         publishTerminalIntent()
@@ -253,7 +283,7 @@ class SenderController(
         } else {
             addCleanupFailure(
                 IllegalStateException(
-                    "Sender workers remained active after two ${dependencies.workerJoinTimeoutMillis} ms waits",
+                    "Sender lifecycle/workers remained active after two ${dependencies.workerJoinTimeoutMillis} ms waits",
                 ),
             )
             finalizeWhenWorkersComplete(workers)
@@ -289,6 +319,7 @@ class SenderController(
 
     private suspend fun finalizeCleanup() {
         if (!finalizationStarted.compareAndSet(false, true)) return
+        recordDrops(dependencies.framePool.metrics().readySlots.toLong())
         cleanupStep { dependencies.framePool.reset() }
 
         publishFailureDiscoveredDuringCleanup()
@@ -320,7 +351,7 @@ class SenderController(
     }
 
     private suspend fun <T> runBlockingIo(name: String, operation: () -> T): T {
-        val outcome = withContext(dependencies.ioDispatcher + CoroutineName(name)) {
+        val outcome = withContext(dependencies.captureDispatcher + CoroutineName(name)) {
             runCatching(operation)
         }
         return outcome.getOrThrow()
@@ -429,6 +460,11 @@ class SenderController(
     ) : TerminalDecision
 
     companion object {
+        internal fun withLifecycleAdmissionHook(
+            dependencies: SenderDependencies,
+            beforeLifecycleStart: () -> Unit,
+        ): SenderController = SenderController(dependencies, beforeLifecycleStart)
+
         private const val CONTROLLER_NAME = "sender-controller"
         private const val LIFECYCLE_NAME = "sender-controller-lifecycle"
         private const val NEGOTIATION_NAME = "sender-controller-negotiation"
@@ -440,5 +476,6 @@ class SenderController(
         private const val TRANSPORT_CLOSE_NAME = "sender-controller-transport-close"
         private const val CAPTURE_STOP_NAME = "sender-controller-capture-stop"
         private const val CAPTURE_CLOSE_NAME = "sender-controller-capture-close"
+        private const val PCM_FRAME_BYTES = 4
     }
 }
