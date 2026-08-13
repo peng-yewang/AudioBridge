@@ -1,7 +1,7 @@
 # AudioBridge Packet Structure
 
 > Wire version: `1`
-> Last audited: 2026-07-28
+> Last audited: 2026-08-13
 
 All values are big-endian except PCM samples, which are signed 16-bit little-endian.
 
@@ -39,6 +39,23 @@ Negative or oversize lengths are invalid before allocation.
 
 `DISCOVERY` and `DISCONNECT` remain reserved without a payload model or codec.
 
+## Canonical Android AUDIO layout
+
+`frameDuration` is a signed 16-bit field whose unit is milliseconds. The
+implemented sender emits exactly:
+
+| Frame offset | Payload offset | Size | Field | Sender value |
+|---:|---:|---:|---|---:|
+| 24 | 0 | 4 | sampleRate | 48000 |
+| 28 | 4 | 1 | channels | 2 |
+| 29 | 5 | 2 | frameDuration | 20 ms |
+| 31 | 7 | 4 | pcmLength | 3840 |
+| 35 | 11 | 3840 | PCM samples | s16LE, stereo |
+
+This normal frame is 3,875 bytes total. These exact values are Android
+sender/Desktop session policy. `PacketCodec` itself only requires structurally
+consistent AUDIO metadata and PCM length.
+
 ## HANDSHAKE_RESPONSE (`0x07`) layout
 
 This implemented Desktop-to-Android message has a 15-byte payload and a 39-byte complete frame.
@@ -55,4 +72,8 @@ The header uses version `1`, type `0x07`, and payload length `15`. Encoder/decod
 
 ## Java contract
 
-`PacketHeader` owns common constants and validates constructed payload length. `PacketEncoder` derives the written payload length and rejects a mismatch. `PacketDecoder` slices exactly one payload before parsing so malformed data cannot consume a following TCP frame.
+`PacketHeader` owns common constants and validates constructed payload length.
+The Java 17 `PacketCodec` derives the written payload length, rejects a mismatch,
+and slices exactly one payload before parsing so malformed data cannot consume a
+following TCP frame. The Java 21 Netty `PacketEncoder`/`PacketDecoder` are
+Desktop adapters over that codec.

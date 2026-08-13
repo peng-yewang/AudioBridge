@@ -1,7 +1,11 @@
 # AudioBridge Thread Model
 
-> Desktop WASAPI Renderer status: implemented
-> Last updated: 2026-07-30
+> Desktop WASAPI Renderer and Android Sender Core status: implemented
+> Last updated: 2026-08-13
+
+AudioBridge has separate Android and Desktop execution models. The Android app
+does not load Netty, JNA, JavaFX, or native Desktop audio code; the Desktop
+network path does not call Android or native audio APIs directly.
 
 ## 1. Desktop execution model
 
@@ -119,9 +123,49 @@ named-thread enumeration to prove their `audiobridge-wasapi-*` and
 the owned COM interfaces and handles along these paths; it is not proof of
 OS-wide leak absence.
 
-## 6. Deferred thread behavior
+## 6. Android sender execution model
 
-JavaFX, Android capture/sending, UDP Discovery, heartbeat timeout scheduling,
-automatic reconnection, device picker/hot switch, retry/fallback, exclusive
-mode, and resampling remain unimplemented. There is no implemented audio-device
+The foreground service owns four caller-provided coroutine dispatchers whose
+backing single-thread executors must all be distinct:
+
+| Lane | Blocking ownership |
+|---|---|
+| control | state serialization, lifecycle decisions, throttled snapshot publication |
+| capture | projection/capture setup, TCP connect plus handshake, `AudioRecord.start/read` |
+| sender | ready-slot polling, Wire encoding, blocking socket writes |
+| cleanup | socket close and capture stop/release used to unblock workers |
+
+The service constructs these lanes as `AudioBridge-Control`,
+`AudioBridge-CaptureSetup`, `AudioBridge-Sender`, and `AudioBridge-Cleanup`.
+Compose and Activity callbacks only validate input, request permissions/consent,
+send service commands, and observe the process-wide `SenderStatusStore`. The
+Store is the sole service-to-UI bridge.
+
+`SenderController` has lifecycle, capture, sender, and active metrics-publisher
+coroutines. Metrics snapshots are throttled to a default 250 ms cadence while
+STREAMING. Capture and socket writes are separated by the four-slot fixed PCM
+pool; neither lane calls APIs owned by the other. Cleanup closes the socket,
+stops capture, cancels workers, and waits in bounded windows. If a blocking
+worker remains alive, terminal publication and pool reset are deferred until
+that worker really exits; a timeout alone does not falsely report termination.
+
+The service enters media-projection foreground mode only after it atomically
+claims one valid START. A cold STOP, malformed command, or duplicate START does
+not create another foreground session. It registers the projection callback
+before capture, uses `START_NOT_STICKY`, and never persists or replays the
+projection token.
+
+Two reviewed Minor limitations remain:
+
+- `SenderController` publishes `TcpConnected`/`NEGOTIATING` immediately before
+  the monolithic `connectAndNegotiate()` call, so that snapshot may appear while
+  the TCP connect itself is still in progress.
+- a zero-byte capture read calls `Thread.yield()` and retries, which can busy
+  poll on a device that repeatedly returns zero.
+
+## 7. Deferred thread behavior
+
+JavaFX, UDP Discovery, heartbeat timeout/acknowledgement scheduling, automatic
+reconnection, device picker/hot switch, retry/fallback, exclusive mode, and
+resampling remain unimplemented. There is no implemented audio-device
 notification or recovery thread.

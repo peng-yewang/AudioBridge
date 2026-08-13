@@ -1,7 +1,7 @@
 # AudioBridge State Machine
 
-> Desktop Session state machine: implemented
-> Last updated: 2026-07-30
+> Desktop Session and Android Sender state machines: implemented
+> Last updated: 2026-08-13
 
 ## 1. State ownership
 
@@ -98,8 +98,45 @@ Decoder failures, outbound response-write failures, and unexpected handler
 failures use fail-and-close cleanup. Network code never calls the native audio
 API directly.
 
-## 6. Deferred state machines
+## 6. Android sender state machine
+
+The Android foreground-service session owns a separate event-driven state
+machine:
+
+```text
+IDLE -> STARTING -> CONNECTING -> NEGOTIATING -> STREAMING
+           \            \            \              \
+            +------------- terminal failure ----------> FAILED
+            +------------- stop/revocation -----------> STOPPING -> STOPPED
+```
+
+`START_REQUESTED`, `SERVICE_STARTED`, `TCP_CONNECTED`,
+`HANDSHAKE_ACCEPTED`, stop/revocation, terminal failure, and cleanup-completed
+events are the only mutation surface. There is no public state setter. The first
+terminal stop/failure decision wins; later cleanup failures are suppressed or
+reported without replacing it. `CleanupCompleted` becomes `STOPPED` only after
+blocking resources and workers have actually terminated.
+
+The implementation emits `TcpConnected` just before entering the combined
+blocking `connectAndNegotiate()` operation. Consequently, the visible
+`NEGOTIATING` state currently covers both TCP connection and handshake wait;
+this is a documented Minor observability limitation, not proof that the socket
+has already connected.
+
+Only a valid, correlated 15-byte `HANDSHAKE_RESPONSE(ACCEPTED)` with canonical
+48,000/2/16 server format permits `NEGOTIATING -> STREAMING`. Capture starts
+after that transition and no AUDIO is sent earlier. Rejection, timeout, EOF,
+wrong response type/correlation/format, malformed response, capture failure, or
+socket failure is terminal. There is no reconnect state.
+
+The media-projection service accepts exactly one valid START claim, enters
+foreground only for that claim, registers the projection callback before
+capture, and returns `START_NOT_STICKY`. STOP, projection revocation, destruction,
+and repeated cleanup converge on one idempotent teardown. The consent token is
+one-use process data and is not persisted/replayed.
+
+## 7. Deferred state machines
 
 Automatic reconnection, heartbeat timeout/acknowledgement, device selection and
-hot switching, native retry/fallback, JavaFX, Android capture/sending, and UDP
-Discovery remain future work and must not be inferred from this Session state.
+hot switching, native retry/fallback, JavaFX, and UDP Discovery remain future
+work and must not be inferred from either implemented state machine.
