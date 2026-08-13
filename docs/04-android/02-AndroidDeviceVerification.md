@@ -14,8 +14,8 @@ audible output, and service teardown. Do not infer one from another.
   shared mode;
 - TCP port `28766` (or selected port) allowed through the Windows firewall;
 - a source application known to permit Android playback capture;
-- Android SDK at `C:\Users\pengy\AppData\Local\Android\Sdk` for this audited
-  Windows environment.
+- an installed Android SDK. The commands below derive the standard Android
+  Studio location from `LOCALAPPDATA`; replace it for a nonstandard install.
 
 Playback capture is limited by Android and source policy. The source must allow
 capture, use a capturable usage/profile, and run in the same user profile.
@@ -27,10 +27,13 @@ prevent capture and must not be reported as successful audio.
 From repository-root PowerShell:
 
 ```powershell
-$env:ANDROID_HOME = 'C:\Users\pengy\AppData\Local\Android\Sdk'
-$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+$env:ANDROID_SDK_ROOT = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+$env:ANDROID_HOME = $env:ANDROID_SDK_ROOT
+$adb = Join-Path $env:ANDROID_SDK_ROOT 'platform-tools\adb.exe'
+$apk = Join-Path (Get-Location) 'android-app\build\outputs\apk\debug\android-app-debug.apk'
+
 .\gradlew.bat :android-app:assembleDebug --rerun-tasks
-adb devices -l
+& $adb devices -l
 ```
 
 Proceed only if exactly one non-header line has state `device`. `unauthorized`,
@@ -38,7 +41,7 @@ Proceed only if exactly one non-header line has state `device`. `unauthorized`,
 single installation target. With exactly one authorized device:
 
 ```powershell
-adb install -r android-app\build\outputs\apk\debug\android-app-debug.apk
+& $adb install -r $apk
 ```
 
 ## Positive Android-to-Windows smoke test
@@ -70,7 +73,7 @@ successful end-to-end run.
    the service is absent:
 
    ```powershell
-   adb shell dumpsys activity services io.audiobridge.androidapp
+   & $adb shell dumpsys activity services io.audiobridge.androidapp
    ```
 
 Record the raw relevant output. Also confirm the Desktop channel closes and the

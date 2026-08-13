@@ -56,6 +56,17 @@ windows，但若 worker 尚未退出，不提前发布最终 termination 或 res
 
 ## 使用步骤
 
+以下 PowerShell 使用 Android Studio 的标准 Windows SDK 位置；若 SDK 安装在其他目录，
+请替换第一行。通过 call operator `&` 调用完整 `adb.exe` 路径，因此 SDK 或仓库路径包含
+空格时仍能正确传参：
+
+```powershell
+$env:ANDROID_SDK_ROOT = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+$env:ANDROID_HOME = $env:ANDROID_SDK_ROOT
+$adb = Join-Path $env:ANDROID_SDK_ROOT 'platform-tools\adb.exe'
+$apk = Join-Path (Get-Location) 'android-app\build\outputs\apk\debug\android-app-debug.apk'
+```
+
 1. 在 Windows Sound settings 中把默认 multimedia render endpoint 配置为 48,000 Hz、
    stereo shared mode；实现不会自动修改 endpoint。
 2. 在仓库根目录启动 receiver：
@@ -69,8 +80,16 @@ windows，但若 worker 尚未退出，不提前发布最终 termination 或 res
    默认 TCP port 为 `28766`。
 3. 确保 Android 与 PC 在同一 LAN，Windows firewall 允许对应 TCP port，取得 PC LAN
    IP。
-4. 安装并打开 debug APK。在 Android UI 输入 PC LAN IP/hostname 与同一 port，点
-   **Start**。
+4. 在仓库根目录构建 APK 并检查 ADB；只有 listing 中恰好一个 authorized `device`
+   时才继续安装：
+
+   ```powershell
+   .\gradlew.bat :android-app:assembleDebug --rerun-tasks
+   & $adb devices -l
+   & $adb install -r $apk
+   ```
+
+   安装后打开 Android app，在 UI 输入 PC LAN IP/hostname 与同一 port，点 **Start**。
 5. 授予 RECORD_AUDIO（Android 13+ 还会请求 notification）并批准系统投屏/
    playback-capture consent。授权 token 不会为下次启动保存。
 6. 播放确认允许 playback capture 的 media。分别观察 Android 是否 STREAMING、

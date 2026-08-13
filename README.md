@@ -48,8 +48,9 @@ not claim to capture every system sound.
 From Windows PowerShell:
 
 ```powershell
-$env:ANDROID_HOME = 'C:\Users\pengy\AppData\Local\Android\Sdk'
-$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+# Standard Android Studio SDK location. Replace this value for a nonstandard install.
+$env:ANDROID_SDK_ROOT = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+$env:ANDROID_HOME = $env:ANDROID_SDK_ROOT
 .\gradlew.bat clean build
 .\gradlew.bat :protocol:test
 .\gradlew.bat :protocol-netty:test
@@ -79,10 +80,20 @@ capture, audible WASAPI output, or end-to-end latency.
    The default TCP port is `28766`. Keep this process running.
 3. Put the Android device and PC on the same LAN. Determine the PC's LAN IP and
    ensure the selected TCP port is allowed through the Windows firewall.
-4. Build and install the debug APK, or run it from Android Studio:
+4. Build the debug APK, verify that exactly one authorized device is listed,
+   then install it (or run it from Android Studio):
 
    ```powershell
-   adb install -r android-app\build\outputs\apk\debug\android-app-debug.apk
+   # Standard Android Studio SDK location. Replace this value for a nonstandard install.
+   $env:ANDROID_SDK_ROOT = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+   $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT
+   $adb = Join-Path $env:ANDROID_SDK_ROOT 'platform-tools\adb.exe'
+   $apk = Join-Path (Get-Location) 'android-app\build\outputs\apk\debug\android-app-debug.apk'
+
+   .\gradlew.bat :android-app:assembleDebug --rerun-tasks
+   & $adb devices -l
+   # Continue only when the listing contains exactly one authorized `device`.
+   & $adb install -r $apk
    ```
 5. Open AudioBridge on Android. Enter the PC LAN IPv4 address/hostname and the
    matching port, then tap **Start**.
