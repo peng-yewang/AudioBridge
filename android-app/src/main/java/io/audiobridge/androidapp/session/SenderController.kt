@@ -67,6 +67,7 @@ class SenderController private constructor(
     private var metricsPublisherWorker: Job? = null
 
     private var cleanupStarted = false
+    private var lifecyclePhase = LifecyclePhase.OTHER
     private var transportClosed = false
     private var captureStopped = false
     private var captureClosed = false
@@ -292,11 +293,21 @@ class SenderController private constructor(
 
     private suspend fun cleanup() {
         val currentWorker = currentCoroutineContext()[Job]
-        val workers = synchronized(resourcesLock) {
+        val cleanupSnapshot = synchronized(resourcesLock) {
             cleanupStarted = true
-            listOfNotNull(lifecycleWorker, captureWorker, senderWorker, metricsPublisherWorker)
-                .filterNot { worker -> worker === currentWorker }
+            CleanupSnapshot(
+                workers = listOfNotNull(
+                    lifecycleWorker,
+                    captureWorker,
+                    senderWorker,
+                    metricsPublisherWorker,
+                ).filterNot { worker -> worker === currentWorker },
+                stopWonDuringCaptureCreation =
+                    lifecyclePhase == LifecyclePhase.CAPTURE_CREATION_PENDING &&
+                        terminalDecision.get() is StopDecision,
+            )
         }
+        val workers = cleanupSnapshot.workers
 
         publishTerminalIntent()
         cleanupStep { closeTransport() }
@@ -309,11 +320,13 @@ class SenderController private constructor(
         if (joinedAfterClose) {
             finalizeCleanup()
         } else {
-            addCleanupFailure(
-                IllegalStateException(
-                    "Sender lifecycle/workers remained active after two ${dependencies.workerJoinTimeoutMillis} ms waits",
-                ),
-            )
+            if (!cleanupSnapshot.stopWonDuringCaptureCreation) {
+                addCleanupFailure(
+                    IllegalStateException(
+                        "Sender lifecycle/workers remained active after two ${dependencies.workerJoinTimeoutMillis} ms waits",
+                    ),
+                )
+            }
             finalizeWhenWorkersComplete(workers)
         }
     }
@@ -364,24 +377,44 @@ class SenderController private constructor(
         runBlockingCleanup(TRANSPORT_CLOSE_NAME, resource::close)
     }
 
-    private suspend fun createAndRegisterCapture(): PlaybackCaptureSource =
-        withContext(
-            NonCancellable + dependencies.captureDispatcher + CoroutineName(CAPTURE_FACTORY_NAME),
-        ) {
-            runCatching {
-                val created = dependencies.createCapture()
-                val cleanupHasWon = synchronized(resourcesLock) {
-                    check(capture == null) { "Playback capture was already registered" }
-                    capture = created
-                    cleanupStarted || terminalDecision.get() != null
+    private suspend fun createAndRegisterCapture(): PlaybackCaptureSource {
+        synchronized(resourcesLock) {
+            lifecyclePhase = LifecyclePhase.CAPTURE_CREATION_PENDING
+        }
+        try {
+            return withContext(
+                NonCancellable + dependencies.captureDispatcher + CoroutineName(CAPTURE_FACTORY_NAME),
+            ) {
+                runCatching {
+                    val created = try {
+                        dependencies.createCapture()
+                    } catch (failure: Throwable) {
+                        synchronized(resourcesLock) {
+                            lifecyclePhase = LifecyclePhase.OTHER
+                        }
+                        throw failure
+                    }
+                    val cleanupHasWon = synchronized(resourcesLock) {
+                        lifecyclePhase = LifecyclePhase.OTHER
+                        check(capture == null) { "Playback capture was already registered" }
+                        capture = created
+                        cleanupStarted || terminalDecision.get() != null
+                    }
+                    if (cleanupHasWon) {
+                        cleanupStep { stopCapture() }
+                        cleanupStep { closeCapture() }
+                    }
+                    created
                 }
-                if (cleanupHasWon) {
-                    cleanupStep { stopCapture() }
-                    cleanupStep { closeCapture() }
+            }.getOrThrow()
+        } finally {
+            synchronized(resourcesLock) {
+                if (lifecyclePhase == LifecyclePhase.CAPTURE_CREATION_PENDING) {
+                    lifecyclePhase = LifecyclePhase.OTHER
                 }
-                created
             }
-        }.getOrThrow()
+        }
+    }
 
     private suspend fun stopCapture() {
         val resource = synchronized(resourcesLock) {
@@ -495,6 +528,16 @@ class SenderController private constructor(
     }
 
     private sealed interface TerminalDecision
+
+    private data class CleanupSnapshot(
+        val workers: List<Job>,
+        val stopWonDuringCaptureCreation: Boolean,
+    )
+
+    private enum class LifecyclePhase {
+        OTHER,
+        CAPTURE_CREATION_PENDING,
+    }
 
     private class StopDecision(
         val reason: SenderStopReason,

@@ -147,7 +147,9 @@ STREAMING. Capture and socket writes are separated by the four-slot fixed PCM
 pool; neither lane calls APIs owned by the other. Cleanup closes the socket,
 stops capture, cancels workers, and waits in bounded windows. If a blocking
 worker remains alive, terminal publication and pool reset are deferred until
-that worker really exits; a timeout alone does not falsely report termination.
+that worker really exits. Generic lifecycle/worker nonresponse after both
+windows is retained as a cleanup failure and becomes `FAILED` only after the
+worker exits.
 
 Capture construction itself is a blocking Android-framework boundary and runs
 in a non-cancellable section on the capture lane, never on the serialized
@@ -155,8 +157,11 @@ control lane. If Stop or projection revocation wins while construction is
 blocked, the independent cleanup lane can close the published transport at
 once, but termination remains pending. A capture returned after cleanup began
 is registered under the resource lock, then stopped and closed exactly once
-before lifecycle completion; a late factory exception cannot replace the first
-terminal Stop decision.
+before lifecycle completion. Cleanup snapshots the precise case where normal
+Stop/revocation won while capture creation was pending, so even a factory that
+outlives both join windows keeps that terminal identity `STOPPED`; a late factory
+exception cannot replace it. This exception does not suppress timeout failures
+for handshake, capture start, capture/sender workers, or other lifecycle phases.
 
 The service enters media-projection foreground mode only after it atomically
 claims one valid START. A cold STOP, malformed command, or duplicate START does

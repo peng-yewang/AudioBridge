@@ -57,7 +57,9 @@ IDLE -> STARTING -> CONNECTING -> NEGOTIATING -> STREAMING
 
 Only events mutate state. The first terminal cause wins. Final STOPPED/FAILED
 publication and pool reset happen only after blocking workers have really
-exited; bounded join timeout does not itself claim teardown completion.
+exited. Generic lifecycle/worker nonresponse across both bounded join windows
+is recorded as a cleanup failure and becomes `FAILED` after the worker exits;
+the capture-construction Stop exception below is deliberately narrower.
 
 `TcpSenderTransport` uses a regular socket, a three-second connect timeout,
 `TCP_NODELAY`, and a three-second handshake-read timeout. It writes a canonical
@@ -117,7 +119,11 @@ the independent cleanup lane can close transport immediately while a factory
 is blocked, but terminal completion waits for the setup section. A late capture
 is first registered under the resource lock and then stopped/closed exactly
 once; a late factory throw preserves a Stop or projection-revocation decision
-that already won the race.
+that already won the race. Cleanup snapshots whether that normal decision won
+while capture creation was pending. Only in that phase does a factory remaining
+blocked beyond both join windows avoid promotion of the generic timeout
+diagnostic, preserving terminal `STOPPED`; handshake, capture-start, worker, and
+other lifecycle timeout failures remain unchanged.
 
 Terminal cleanup records one decision, closes the socket to unblock network
 I/O, stops capture to unblock `AudioRecord.read`, cancels and joins workers in

@@ -466,6 +466,99 @@ class SenderControllerTest {
     }
 
     @Test(timeout = 10_000)
+    fun userStopRemainsStoppedWhenCaptureFactoryReturnsAfterBothJoinWindows() =
+        withController {
+            val factoryEntered = CountDownLatch(1)
+            val allowFactoryReturn = CountDownLatch(1)
+            val pool = poolWithResetMarker()
+            val capture = ScriptedCapture(emptyList())
+            val transport = FakeTransport()
+            val controller = controller(
+                capture,
+                transport,
+                pool,
+                createCapture = {
+                    factoryEntered.countDown()
+                    check(allowFactoryReturn.await(3, TimeUnit.SECONDS)) {
+                        "Timed out waiting to return the capture after both join windows"
+                    }
+                    capture
+                },
+                workerJoinTimeoutMillis = 50,
+            )
+
+            controller.start(CONFIG)
+            assertTrue("Capture factory did not block", factoryEntered.await(3, TimeUnit.SECONDS))
+            controller.requestStop(SenderStopReason.USER_REQUEST)
+            try {
+                assertTrue(
+                    "Cleanup could not close transport while capture factory was blocked",
+                    transport.closeEntered.await(1, TimeUnit.SECONDS),
+                )
+                assertNull(runBlocking { controller.awaitTermination(200) })
+                assertEquals(SenderState.STOPPING, controller.snapshot.state)
+                assertEquals("Pool reset before capture factory exit", 1L, pool.metrics().contentionDroppedFrames)
+            } finally {
+                allowFactoryReturn.countDown()
+            }
+
+            val terminal = requireNotNull(runBlocking { controller.awaitTermination(3_000) })
+            assertEquals(SenderState.STOPPED, terminal.state)
+            assertEquals(0, capture.startCalls.get())
+            assertEquals(1, capture.stopCalls.get())
+            assertEquals(1, capture.closeCalls.get())
+            assertEquals(1, transport.closeCalls.get())
+            assertEquals(4, pool.metrics().freeSlots)
+        }
+
+    @Test(timeout = 10_000)
+    fun projectionRevocationRemainsStoppedWhenCaptureFactoryThrowsAfterBothJoinWindows() =
+        withController {
+            val factoryEntered = CountDownLatch(1)
+            val allowFactoryThrow = CountDownLatch(1)
+            val failure = CaptureException("late capture factory failure after both join windows")
+            val pool = poolWithResetMarker()
+            val unusedCapture = ScriptedCapture(emptyList())
+            val transport = FakeTransport()
+            val controller = controller(
+                unusedCapture,
+                transport,
+                pool,
+                createCapture = {
+                    factoryEntered.countDown()
+                    check(allowFactoryThrow.await(3, TimeUnit.SECONDS)) {
+                        "Timed out waiting to throw after both join windows"
+                    }
+                    throw failure
+                },
+                workerJoinTimeoutMillis = 50,
+            )
+
+            controller.start(CONFIG)
+            assertTrue("Capture factory did not block", factoryEntered.await(3, TimeUnit.SECONDS))
+            controller.requestStop(SenderStopReason.PROJECTION_REVOKED)
+            try {
+                assertTrue(
+                    "Cleanup could not close transport while capture factory was blocked",
+                    transport.closeEntered.await(1, TimeUnit.SECONDS),
+                )
+                assertNull(runBlocking { controller.awaitTermination(200) })
+                assertEquals(SenderState.STOPPING, controller.snapshot.state)
+                assertEquals("Pool reset before capture factory exit", 1L, pool.metrics().contentionDroppedFrames)
+            } finally {
+                allowFactoryThrow.countDown()
+            }
+
+            val terminal = requireNotNull(runBlocking { controller.awaitTermination(3_000) })
+            assertEquals(SenderState.STOPPED, terminal.state)
+            assertEquals(1, transport.closeCalls.get())
+            assertEquals(0, unusedCapture.startCalls.get())
+            assertEquals(0, unusedCapture.stopCalls.get())
+            assertEquals(0, unusedCapture.closeCalls.get())
+            assertEquals(4, pool.metrics().freeSlots)
+        }
+
+    @Test(timeout = 10_000)
     fun captureReadFailureBecomesCaptureCapabilityFailure() = withController {
         val failure = CaptureException("read failed")
         val capture = ScriptedCapture(emptyList(), readFailure = failure)

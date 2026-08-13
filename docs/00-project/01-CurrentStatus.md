@@ -53,14 +53,19 @@ SENDER-owned slot。short read 仅累计完整四字节 sample frame，只有完
 chunk 才发布，stop 时 partial chunk 丢弃。
 
 Socket close 与 capture stop 用于真正解除 blocking I/O；worker join 使用 bounded
-windows，但若 worker 尚未退出，不提前发布最终 termination 或 reset pool。
+windows，但若 worker 尚未退出，不提前发布最终 termination 或 reset pool。除下面明确的
+capture-construction Stop 情形外，generic nonresponsive lifecycle/worker 在两个 join
+window 后仍记录 cleanup failure，并在 worker 实际退出后以 `FAILED` 终止。
 `SenderStatusStore` 是唯一 UI bridge。
 
 `createCapture()` 也在 `AudioBridge-CaptureSetup` lane 执行，而不占用 control lane。
 该 factory 区段使用 non-cancellable ownership handoff：Stop 或 projection revocation 可由
 独立 cleanup lane 立即关闭 transport，但最终 termination 等待 factory 返回或抛出；若
 resource 在 cleanup 已开始后才返回，Controller 先在 resource lock 下登记，再恰好一次
-stop/close，且不会启动 capture。late throw 不覆盖先赢得 race 的正常 Stop/revocation。
+stop/close，且不会启动 capture。cleanup 会快照“正常 Stop/revocation 在 capture creation
+pending 时已赢得 race”这一精确 phase；即使 factory 阻塞超过两个 worker join window，
+generic join-timeout diagnostic 也不会把该决定提升为 `FAILED`。late throw 同样不覆盖先赢得
+race 的正常 Stop/revocation；其他 phase 的 nonresponsive timeout 行为不变。
 
 ## 使用步骤
 
