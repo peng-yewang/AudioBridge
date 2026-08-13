@@ -5,6 +5,7 @@ import io.audiobridge.androidapp.capture.PlaybackCaptureSource
 import io.audiobridge.androidapp.network.SenderTransport
 import io.audiobridge.androidapp.network.TransportConfig
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.delay
 
 data class SenderDependencies(
     val createTransport: (TransportConfig) -> SenderTransport,
@@ -16,6 +17,7 @@ data class SenderDependencies(
     val framePool: PcmFramePool = PcmFramePool(),
     val workerJoinTimeoutMillis: Long = DEFAULT_WORKER_JOIN_TIMEOUT_MILLIS,
     val readyPollTimeoutMillis: Long = DEFAULT_READY_POLL_TIMEOUT_MILLIS,
+    val awaitMetricsPublication: suspend () -> Unit = DEFAULT_METRICS_PUBLICATION_AWAIT,
 ) {
     init {
         require(workerJoinTimeoutMillis > 0) { "Worker join timeout must be positive" }
@@ -35,6 +37,10 @@ data class SenderDependencies(
     companion object {
         const val DEFAULT_WORKER_JOIN_TIMEOUT_MILLIS = 1_000L
         const val DEFAULT_READY_POLL_TIMEOUT_MILLIS = 10L
+        const val DEFAULT_METRICS_PUBLICATION_INTERVAL_MILLIS = 250L
+        val DEFAULT_METRICS_PUBLICATION_AWAIT: suspend () -> Unit = {
+            delay(DEFAULT_METRICS_PUBLICATION_INTERVAL_MILLIS)
+        }
     }
 }
 

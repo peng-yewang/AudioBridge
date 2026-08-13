@@ -80,20 +80,39 @@ class ServiceCommandHandler(
     private val coordinator: ServiceSessionCoordinator,
     private val onStartAccepted: (ServiceCommand.Start) -> Unit,
     private val onRejected: (ServiceCommandRejection) -> Unit,
+    private val onEnterForeground: () -> Unit = {},
+    private val onStartFailure: (Throwable) -> Unit = {},
 ) {
     fun handle(parsed: ParsedServiceCommand): Int {
         when (parsed) {
             is ParsedServiceCommand.Invalid -> {
-                onRejected(parsed.reason)
+                runCatching { onRejected(parsed.reason) }
                 if (!coordinator.startClaimed) coordinator.completeWithoutController()
             }
 
             is ParsedServiceCommand.Valid -> when (val command = parsed.command) {
                 is ServiceCommand.Start -> {
                     if (coordinator.claimStart()) {
-                        onStartAccepted(command)
+                        var startFailure: Throwable? = try {
+                            onEnterForeground()
+                            null
+                        } catch (failure: Throwable) {
+                            failure
+                        }
+                        if (startFailure == null) {
+                            startFailure = try {
+                                onStartAccepted(command)
+                                null
+                            } catch (failure: Throwable) {
+                                failure
+                            }
+                        }
+                        if (startFailure != null) {
+                            runCatching { onStartFailure(startFailure) }
+                            coordinator.completeWithoutController()
+                        }
                     } else {
-                        onRejected(ServiceCommandRejection.DUPLICATE_START)
+                        runCatching { onRejected(ServiceCommandRejection.DUPLICATE_START) }
                     }
                 }
 

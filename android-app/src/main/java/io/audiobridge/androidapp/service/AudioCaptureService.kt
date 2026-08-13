@@ -57,10 +57,6 @@ class AudioCaptureService : Service() {
         coordinator = ServiceSessionCoordinator(cleanupActions())
 
         ServiceNotification.createChannel(this)
-        startForeground(
-            ServiceNotification.NOTIFICATION_ID,
-            ServiceNotification.build(this),
-        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -74,9 +70,26 @@ class AudioCaptureService : Service() {
         )
         return ServiceCommandHandler(
             coordinator = coordinator,
+            onEnterForeground = {
+                startForeground(
+                    ServiceNotification.NOTIFICATION_ID,
+                    ServiceNotification.build(this),
+                )
+            },
             onStartAccepted = { command ->
                 checkNotNull(projectionData) { "Validated START command has no projection data" }
                 beginSession(command, projectionData)
+            },
+            onStartFailure = { failure ->
+                statusStore.publishFailure(
+                    category = if (failure is SecurityException) {
+                        SenderFailureCategory.PERMISSION
+                    } else {
+                        SenderFailureCategory.UNEXPECTED_INTERNAL
+                    },
+                    message = failure.message ?: "Unable to enter media projection foreground mode",
+                    cause = failure,
+                )
             },
             onRejected = { statusStore.publishNotice(SenderNotice.SERVICE_COMMAND_REJECTED) },
         ).handle(parsed)

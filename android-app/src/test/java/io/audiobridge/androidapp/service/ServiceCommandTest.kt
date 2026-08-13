@@ -95,7 +95,14 @@ class ServiceCommandTest {
     fun stopWithoutAnActiveSessionIsIdempotentAndCleansForegroundServiceOnce() {
         val cleanup = RecordingCleanupActions()
         val coordinator = ServiceSessionCoordinator(cleanup)
-        val handler = ServiceCommandHandler(coordinator, {}, {})
+        var foregroundStarts = 0
+        val handler = ServiceCommandHandler(
+            coordinator = coordinator,
+            onEnterForeground = { foregroundStarts += 1 },
+            onStartAccepted = {},
+            onStartFailure = {},
+            onRejected = {},
+        )
         val stop = ParsedServiceCommand.Valid(ServiceCommand.Stop)
 
         assertEquals(ServiceCommandHandler.START_NOT_STICKY, handler.handle(stop))
@@ -106,6 +113,129 @@ class ServiceCommandTest {
             cleanup.events,
         )
         assertFalse(coordinator.startClaimed)
+        assertEquals(0, foregroundStarts)
+    }
+
+    @Test
+    fun malformedStartStopsColdServiceExactlyOnceWithoutEnteringForeground() {
+        val cleanup = RecordingCleanupActions()
+        val coordinator = ServiceSessionCoordinator(cleanup)
+        val events = mutableListOf<String>()
+        val handler = ServiceCommandHandler(
+            coordinator = coordinator,
+            onEnterForeground = { events += "enter-foreground" },
+            onStartAccepted = { events += "start-session" },
+            onStartFailure = { events += "start-failure" },
+            onRejected = {
+                events += "rejected:$it"
+                throw IllegalStateException("notice unavailable")
+            },
+        )
+
+        assertEquals(
+            ServiceCommandHandler.START_NOT_STICKY,
+            handler.handle(ParsedServiceCommand.Invalid(ServiceCommandRejection.MISSING_HOST)),
+        )
+
+        assertEquals(listOf("rejected:MISSING_HOST"), events)
+        assertEquals(
+            listOf("projection", "scope", "dispatchers", "foreground", "service"),
+            cleanup.events,
+        )
+        assertTrue(coordinator.terminated)
+    }
+
+    @Test
+    fun acceptedStartEntersForegroundBeforeStartingSessionAndDuplicateDoesNeitherAgain() {
+        val cleanup = RecordingCleanupActions()
+        val coordinator = ServiceSessionCoordinator(cleanup)
+        val events = mutableListOf<String>()
+        val handler = ServiceCommandHandler(
+            coordinator = coordinator,
+            onEnterForeground = { events += "enter-foreground" },
+            onStartAccepted = { events += "start-session:${it.host}" },
+            onStartFailure = { events += "start-failure" },
+            onRejected = { events += "rejected:$it" },
+        )
+        val command = ParsedServiceCommand.Valid(
+            ServiceCommand.Start("desktop.local", 28_766, ServiceCommandParser.RESULT_OK),
+        )
+
+        assertEquals(ServiceCommandHandler.START_NOT_STICKY, handler.handle(command))
+        assertEquals(ServiceCommandHandler.START_NOT_STICKY, handler.handle(command))
+
+        assertEquals(
+            listOf(
+                "enter-foreground",
+                "start-session:desktop.local",
+                "rejected:DUPLICATE_START",
+            ),
+            events,
+        )
+        assertTrue(cleanup.events.isEmpty())
+        assertFalse(coordinator.terminated)
+    }
+
+    @Test
+    fun foregroundFailureSkipsSessionAndStopsServiceExactlyOnce() {
+        val failure = SecurityException("foreground denied")
+        val reportingFailure = IllegalStateException("failure reporting unavailable")
+        val cleanup = RecordingCleanupActions()
+        val coordinator = ServiceSessionCoordinator(cleanup)
+        val started = mutableListOf<ServiceCommand.Start>()
+        val failures = mutableListOf<Throwable>()
+        val handler = ServiceCommandHandler(
+            coordinator = coordinator,
+            onEnterForeground = { throw failure },
+            onStartAccepted = started::add,
+            onStartFailure = {
+                failures += it
+                throw reportingFailure
+            },
+            onRejected = {},
+        )
+        val command = ParsedServiceCommand.Valid(
+            ServiceCommand.Start("desktop.local", 28_766, ServiceCommandParser.RESULT_OK),
+        )
+
+        assertEquals(ServiceCommandHandler.START_NOT_STICKY, handler.handle(command))
+
+        assertTrue(started.isEmpty())
+        assertEquals(listOf(failure), failures)
+        assertEquals(
+            listOf("projection", "scope", "dispatchers", "foreground", "service"),
+            cleanup.events,
+        )
+        assertTrue(coordinator.terminated)
+    }
+
+    @Test
+    fun synchronousSessionStartFailureStillReturnsNotStickyAndStopsService() {
+        val failure = IllegalStateException("session setup admission failed")
+        val cleanup = RecordingCleanupActions()
+        val coordinator = ServiceSessionCoordinator(cleanup)
+        val events = mutableListOf<String>()
+        val failures = mutableListOf<Throwable>()
+        val handler = ServiceCommandHandler(
+            coordinator = coordinator,
+            onEnterForeground = { events += "enter-foreground" },
+            onStartAccepted = { throw failure },
+            onStartFailure = failures::add,
+            onRejected = {},
+        )
+        val command = ParsedServiceCommand.Valid(
+            ServiceCommand.Start("desktop.local", 28_766, ServiceCommandParser.RESULT_OK),
+        )
+
+        assertEquals(ServiceCommandHandler.START_NOT_STICKY, handler.handle(command))
+
+        assertEquals(listOf("enter-foreground"), events)
+        assertEquals(listOf(failure), failures)
+        assertEquals(
+            listOf("projection", "scope", "dispatchers", "foreground", "service"),
+            cleanup.events,
+        )
+        assertTrue(coordinator.terminated)
     }
 
     private fun fields(

@@ -6,6 +6,8 @@ import io.audiobridge.androidapp.capture.PlaybackCaptureSource
 import io.audiobridge.androidapp.network.SenderTransport
 import io.audiobridge.androidapp.network.TransportConfig
 import io.audiobridge.androidapp.network.TransportException
+import io.audiobridge.androidapp.ui.SenderStatusStore
+import io.audiobridge.androidapp.ui.senderScreenState
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -16,10 +18,18 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -237,6 +247,76 @@ class SenderControllerTest {
         assertTrue(terminal.metrics.queueWatermark in 1..4)
         assertEquals(4, pool.metrics().freeSlots)
         assertReleasedExactlyOnce(capture, transport)
+    }
+
+    @Test(timeout = 10_000)
+    fun metricsTickPublishesStreamingSentDropsAndWatermarkThroughStoreBeforeTermination() = withController {
+        val ticks = Channel<Unit>(Channel.UNLIMITED)
+        val publicationWaits = AtomicInteger()
+        val finalPublicationWaitEntered = CountDownLatch(1)
+        val publisherCancelled = AtomicBoolean()
+        val capture = ScriptedCapture((0 until 32).map(::patternedFrame))
+        val transport = ReleasableFirstSendTransport()
+        val controller = controller(
+            capture = capture,
+            transport = transport,
+            awaitMetricsPublication = {
+                if (publicationWaits.incrementAndGet() == 1) {
+                    ticks.receive()
+                } else {
+                    finalPublicationWaitEntered.countDown()
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        publisherCancelled.set(true)
+                    }
+                }
+            },
+        )
+        val store = SenderStatusStore()
+
+        runBlocking {
+            val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+                controller.snapshots.collect(store::publish)
+            }
+            try {
+                controller.start(CONFIG)
+                assertTrue("Sender never entered the gated send", transport.sendEntered.await(3, TimeUnit.SECONDS))
+                assertTrue("Capture did not create queue pressure", capture.readCallsReached(32, 3_000))
+                transport.allowFirstSend.countDown()
+                assertTrue("No frame was sent before the metrics tick", transport.sent.await(3, TimeUnit.SECONDS))
+
+                ticks.send(Unit)
+                val active = withTimeout(3_000) {
+                    store.status.first { status ->
+                        status.snapshot.state == SenderState.STREAMING &&
+                            status.snapshot.metrics.sentFrames > 0 &&
+                            status.snapshot.metrics.droppedFrames > 0 &&
+                            status.snapshot.metrics.queueWatermark > 0
+                    }
+                }
+                val view = senderScreenState(active)
+
+                assertEquals(SenderState.STREAMING, view.state)
+                assertTrue(view.sentFrames > 0)
+                assertTrue(view.droppedFrames > 0)
+                assertTrue(view.queueWatermark > 0)
+                assertTrue(
+                    "Metrics publisher did not enter its next bounded wait",
+                    finalPublicationWaitEntered.await(3, TimeUnit.SECONDS),
+                )
+
+                controller.requestStop(SenderStopReason.USER_REQUEST)
+                val terminal = requireNotNull(controller.awaitTermination(3_000))
+                assertTrue("Termination completed before metrics publisher cancellation", publisherCancelled.get())
+                assertEquals(terminal, controller.snapshots.value)
+            } finally {
+                controller.requestStop(SenderStopReason.USER_REQUEST)
+                controller.awaitTermination(3_000)
+                collector.cancelAndJoin()
+                ticks.close()
+            }
+        }
     }
 
     @Test(timeout = 10_000)
@@ -794,6 +874,7 @@ class SenderControllerTest {
             pool: PcmFramePool = PcmFramePool(),
             createCapture: () -> PlaybackCaptureSource = { capture },
             workerJoinTimeoutMillis: Long = 1_000,
+            awaitMetricsPublication: suspend () -> Unit = { kotlinx.coroutines.delay(250) },
         ): SenderDependencies =
             SenderDependencies(
                 createTransport = { transport },
@@ -805,6 +886,7 @@ class SenderControllerTest {
                 framePool = pool,
                 workerJoinTimeoutMillis = workerJoinTimeoutMillis,
                 readyPollTimeoutMillis = 5,
+                awaitMetricsPublication = awaitMetricsPublication,
             )
 
         fun controller(
@@ -813,8 +895,16 @@ class SenderControllerTest {
             pool: PcmFramePool = PcmFramePool(),
             createCapture: () -> PlaybackCaptureSource = { capture },
             workerJoinTimeoutMillis: Long = 1_000,
+            awaitMetricsPublication: suspend () -> Unit = { kotlinx.coroutines.delay(250) },
         ): SenderController = SenderController(
-            dependencies(capture, transport, pool, createCapture, workerJoinTimeoutMillis),
+            dependencies(
+                capture,
+                transport,
+                pool,
+                createCapture,
+                workerJoinTimeoutMillis,
+                awaitMetricsPublication,
+            ),
         )
 
         fun controllerWithLifecycleAdmissionHook(
@@ -993,6 +1083,32 @@ class SenderControllerTest {
             closeCalls.incrementAndGet()
             closed.countDown()
             closeFailure?.let { throw it }
+        }
+    }
+
+    private class ReleasableFirstSendTransport : SenderTransport {
+        val sendEntered = CountDownLatch(1)
+        val allowFirstSend = CountDownLatch(1)
+        val sent = CountDownLatch(1)
+        private val closed = CountDownLatch(1)
+        private val firstSend = AtomicBoolean(true)
+
+        override fun connectAndNegotiate() = Unit
+
+        override fun sendPcm(pcmBytes: ByteArray, length: Int) {
+            assertEquals(3_840, length)
+            if (firstSend.compareAndSet(true, false)) {
+                sendEntered.countDown()
+                while (!allowFirstSend.await(100, TimeUnit.MILLISECONDS)) {
+                    if (closed.count == 0L) return
+                }
+            }
+            sent.countDown()
+        }
+
+        override fun close() {
+            closed.countDown()
+            allowFirstSend.countDown()
         }
     }
 

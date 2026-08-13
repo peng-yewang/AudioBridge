@@ -52,13 +52,21 @@ class SenderStatusStore {
 
     fun beginConsent() {
         mutableStatus.update { current ->
-            current.copy(notice = null, consentPending = true)
+            SenderStatus(
+                snapshot = current.snapshot.takeIf { it.isActiveSession() } ?: SenderSnapshot.idle(),
+                notice = null,
+                consentPending = true,
+            )
         }
     }
 
     fun publishNotice(notice: SenderNotice) {
         mutableStatus.update { current ->
-            current.copy(notice = notice, consentPending = false)
+            SenderStatus(
+                snapshot = current.snapshot.takeIf { it.isActiveSession() } ?: SenderSnapshot.idle(),
+                notice = notice,
+                consentPending = false,
+            )
         }
     }
 
@@ -78,4 +86,13 @@ class SenderStatusStore {
             ),
         )
     }
+
+    private fun SenderSnapshot.isActiveSession(): Boolean =
+        state in setOf(
+            SenderState.STARTING,
+            SenderState.CONNECTING,
+            SenderState.NEGOTIATING,
+            SenderState.STREAMING,
+            SenderState.STOPPING,
+        )
 }

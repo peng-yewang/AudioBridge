@@ -62,6 +62,9 @@ class SenderController private constructor(
     @Volatile
     private var senderWorker: Job? = null
 
+    @Volatile
+    private var metricsPublisherWorker: Job? = null
+
     private var cleanupStarted = false
     private var transportClosed = false
     private var captureStopped = false
@@ -139,6 +142,12 @@ class SenderController private constructor(
                     }
                     senderWorker = launchWorker(SENDER_WORKER_NAME, dependencies.senderDispatcher) {
                         senderLoop(sessionTransport)
+                    }
+                    metricsPublisherWorker = launchWorker(
+                        METRICS_PUBLISHER_NAME,
+                        controlDispatcher,
+                    ) {
+                        metricsPublicationLoop()
                     }
                     true
                 }
@@ -237,6 +246,23 @@ class SenderController private constructor(
         }
     }
 
+    private suspend fun metricsPublicationLoop() {
+        while (currentCoroutineContext().isActive && !shouldStop()) {
+            dependencies.awaitMetricsPublication()
+            publishMetricsIfStreaming()
+        }
+    }
+
+    private fun publishMetricsIfStreaming() {
+        synchronized(resourcesLock) {
+            if (shouldStop() || termination.isCompleted) return
+            val current = stateMachine.snapshot
+            if (current.state == SenderState.STREAMING) {
+                mutableSnapshots.value = current
+            }
+        }
+    }
+
     private fun recordDrops(count: Long) {
         repeat(count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) {
             stateMachine.metrics.recordDropped(PcmFrameSlot.PCM_BYTE_COUNT)
@@ -266,7 +292,7 @@ class SenderController private constructor(
         val currentWorker = currentCoroutineContext()[Job]
         val workers = synchronized(resourcesLock) {
             cleanupStarted = true
-            listOfNotNull(lifecycleWorker, captureWorker, senderWorker)
+            listOfNotNull(lifecycleWorker, captureWorker, senderWorker, metricsPublisherWorker)
                 .filterNot { worker -> worker === currentWorker }
         }
 
@@ -471,6 +497,7 @@ class SenderController private constructor(
         private const val CAPTURE_START_NAME = "sender-controller-capture-start"
         private const val CAPTURE_WORKER_NAME = "sender-controller-capture-worker"
         private const val SENDER_WORKER_NAME = "sender-controller-sender-worker"
+        private const val METRICS_PUBLISHER_NAME = "sender-controller-metrics-publisher"
         private const val CLEANUP_NAME = "sender-controller-cleanup"
         private const val FINALIZATION_NAME = "sender-controller-finalization"
         private const val TRANSPORT_CLOSE_NAME = "sender-controller-transport-close"
