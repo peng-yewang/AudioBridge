@@ -158,7 +158,7 @@ class AudioChannelHandlerTest {
         EmbeddedChannel channel = channel(pendingManager(renderer));
 
         channel.writeInbound(handshake(48_000, 2, 16));
-        channel.writeInbound(audio(48_000, 2, new byte[4]));
+        channel.writeInbound(audio(48_000, 2, new byte[3_840]));
         channel.runPendingTasks();
 
         assertFalse(channel.isOpen());
@@ -401,7 +401,7 @@ class AudioChannelHandlerTest {
         channel.writeInbound(handshake(48_000, 2, 16));
         channel.runPendingTasks();
         assertEquals(SessionState.READY, session.state());
-        channel.writeInbound(audio(48_000, 2, new byte[4]));
+        channel.writeInbound(audio(48_000, 2, new byte[3_840]));
         assertEquals(SessionState.STREAMING, session.state());
         channel.close();
         channel.runPendingTasks();

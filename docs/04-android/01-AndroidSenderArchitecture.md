@@ -103,13 +103,21 @@ There is no unbounded queue.
 pairwise-distinct single-thread executors:
 
 - control: serialized state and lifecycle decisions;
-- capture: capture setup/read and the current combined connect/handshake call;
+- capture: capture factory/setup/read and the current combined connect/handshake call;
 - sender: ready-slot polling, encoding, and blocking socket writes;
 - cleanup: socket close and capture stop/release.
 
 An active metrics publisher emits at a throttled 250 ms default cadence.
 Metrics include captured/sent/dropped frames and bytes, short reads, queue high
 watermark, and transport failures.
+
+Capture construction runs off the control lane in a non-cancellable capture
+setup section. This is an ownership guarantee, not a request to ignore Stop:
+the independent cleanup lane can close transport immediately while a factory
+is blocked, but terminal completion waits for the setup section. A late capture
+is first registered under the resource lock and then stopped/closed exactly
+once; a late factory throw preserves a Stop or projection-revocation decision
+that already won the race.
 
 Terminal cleanup records one decision, closes the socket to unblock network
 I/O, stops capture to unblock `AudioRecord.read`, cancels and joins workers in

@@ -15,6 +15,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.Closeable
+import java.io.ByteArrayInputStream
 import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
@@ -31,6 +32,18 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class TcpSenderTransportTest {
+    @Test
+    fun packetReaderRetainsSecondPacketWhenOneReadContainsTwoFrames() {
+        val firstPcm = ByteArray(PCM_BYTES) { 0x11 }
+        val secondPcm = ByteArray(PCM_BYTES) { 0x22 }
+        val first = AudioPacket(2L, 20L, SAMPLE_RATE, CHANNELS, FRAME_DURATION_MILLIS, firstPcm)
+        val second = AudioPacket(3L, 30L, SAMPLE_RATE, CHANNELS, FRAME_DURATION_MILLIS, secondPcm)
+        val input = PacketReader(ByteArrayInputStream(encoded(first) + encoded(second)))
+
+        assertAudio(readPacket(input) as AudioPacket, 2L, 20L, firstPcm)
+        assertAudio(readPacket(input) as AudioPacket, 3L, 30L, secondPcm)
+    }
+
     @Test(timeout = 5_000)
     fun waitsForFragmentedCorrelatedAcceptanceBeforeSendingExactAudioFrames() {
         val timestamps = longArrayOf(101L, 202L, 303L)
@@ -331,7 +344,7 @@ class TcpSenderTransportTest {
 
         private fun loopbackServer(
             handshakeTimeoutMillis: Int = 500,
-            handler: (InputStream, OutputStream) -> Unit,
+            handler: (PacketReader, OutputStream) -> Unit,
         ): LoopbackEndpoint {
             val address = InetAddress.getLoopbackAddress()
             val serverSocket = ServerSocket(0, 1, address).apply {
@@ -341,7 +354,7 @@ class TcpSenderTransportTest {
             val completion = executor.submit(Callable {
                 serverSocket.accept().use { socket ->
                     socket.soTimeout = 2_000
-                    handler(socket.getInputStream(), socket.getOutputStream())
+                    handler(PacketReader(socket.getInputStream()), socket.getOutputStream())
                 }
             })
             return LoopbackEndpoint(
@@ -357,21 +370,28 @@ class TcpSenderTransportTest {
             )
         }
 
-        private fun readPacket(input: InputStream): Packet {
-            val inbound = ByteBuffer.allocate(PacketHeader.MAX_FRAME_LENGTH)
-            while (true) {
-                inbound.flip()
-                codec.decodeNext(inbound)?.let { packet -> return packet }
-                inbound.compact()
-                if (!inbound.hasRemaining()) {
-                    throw AssertionError("Packet exceeded fixed maximum frame storage")
+        private fun readPacket(input: PacketReader): Packet = input.readPacket()
+
+        private class PacketReader(private val input: InputStream) {
+            private val decoder = PacketCodec()
+            private val inbound = ByteBuffer.allocate(PacketHeader.MAX_FRAME_LENGTH)
+
+            fun readPacket(): Packet {
+                while (true) {
+                    inbound.flip()
+                    val packet = decoder.decodeNext(inbound)
+                    inbound.compact()
+                    if (packet != null) return packet
+                    if (!inbound.hasRemaining()) {
+                        throw AssertionError("Packet exceeded fixed maximum frame storage")
+                    }
+                    val offset = inbound.position()
+                    val count = input.read(inbound.array(), offset, inbound.remaining())
+                    if (count < 0) {
+                        throw EOFException("Socket closed before a complete packet was read")
+                    }
+                    inbound.position(offset + count)
                 }
-                val offset = inbound.position()
-                val count = input.read(inbound.array(), offset, inbound.remaining())
-                if (count < 0) {
-                    throw EOFException("Socket closed before a complete packet was read")
-                }
-                inbound.position(offset + count)
             }
         }
 

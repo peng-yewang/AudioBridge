@@ -59,6 +59,8 @@ session/audio code enforce that policy.
 Pure protocol tests cover all five models, literal HANDSHAKE and 3,875-byte AUDIO
 vectors, incomplete/sticky streams, capacity failures, invalid framing, and
 payload mismatches. Netty `EmbeddedChannel` tests prove adapter parity and TCP
-half/sticky behavior. The four response statuses and literal 39-byte vectors
-live at `protocol/src/test/resources/golden/handshake-v1.properties`; the AUDIO
-vector lives at `protocol/src/test/resources/golden/audio-v1.properties`.
+half/sticky behavior. A dedicated neutral-codec golden test consumes every
+literal key in `protocol/src/test/resources/golden/handshake-v1.properties`:
+the six-byte request plus all four 39-byte response statuses, in both decode and
+encode directions. The AUDIO vector lives at
+`protocol/src/test/resources/golden/audio-v1.properties`.

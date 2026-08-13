@@ -22,7 +22,7 @@ class SimulatedAudioRendererCycleTest {
     void reachesRunningAtExactPrebufferAndRendersOnePeriod() {
         Fixture fixture = fixture();
         fixture.pipeline().start();
-        fixture.pipeline().accept(audio(patternedPcm(11_520)));
+        accept(fixture.pipeline(), patternedPcm(11_520));
         fixture.cycle().begin();
 
         fixture.cycle().renderPeriod();
@@ -55,16 +55,20 @@ class SimulatedAudioRendererCycleTest {
 
     @Test
     void shortReadZeroFillsSuffixAndReentersPrebuffering() {
-        Fixture fixture = fixture(new RendererConfig(480, 480, true, 1_000_000L));
+        Fixture fixture = fixture(new RendererConfig(959, 959, true, 1_000_000L));
         fixture.pipeline().start();
-        fixture.pipeline().accept(audio(patternedPcm(1_920)));
+        byte[] source = patternedPcm(3_840);
+        source[3_836] = 9;
+        source[3_837] = 8;
+        source[3_838] = 7;
+        source[3_839] = 6;
+        accept(fixture.pipeline(), source);
         fixture.cycle().begin();
         fixture.cycle().renderPeriod();
-        fixture.pipeline().accept(audio(new byte[]{9, 8, 7, 6}));
 
         fixture.cycle().renderPeriod();
 
-        byte[] expected = new byte[1_920];
+        byte[] expected = new byte[3_836];
         expected[0] = 9;
         expected[1] = 8;
         expected[2] = 7;
@@ -74,8 +78,8 @@ class SimulatedAudioRendererCycleTest {
                 () -> assertEquals(RendererState.PREBUFFERING, fixture.cycle().state()),
                 () -> assertEquals(1, fixture.cycle().underflowCount()),
                 () -> assertEquals(1, fixture.cycle().rebufferCount()),
-                () -> assertEquals(1_924, fixture.cycle().readPcmBytes()),
-                () -> assertEquals(1_916, fixture.cycle().silenceBytes())
+                () -> assertEquals(3_840, fixture.cycle().readPcmBytes()),
+                () -> assertEquals(3_832, fixture.cycle().silenceBytes())
         );
     }
 
@@ -83,14 +87,14 @@ class SimulatedAudioRendererCycleTest {
     void belowThresholdWritesAFullSilentPeriodWithoutConsumingPcm() {
         Fixture fixture = fixture();
         fixture.pipeline().start();
-        fixture.pipeline().accept(audio(patternedPcm(11_516)));
+        accept(fixture.pipeline(), patternedPcm(7_680));
         fixture.cycle().begin();
 
         fixture.cycle().renderPeriod();
 
         assertAll(
                 () -> assertArrayEquals(new byte[1_920], fixture.output().lastPeriod()),
-                () -> assertEquals(11_516, fixture.pipeline().bufferedBytes()),
+                () -> assertEquals(7_680, fixture.pipeline().bufferedBytes()),
                 () -> assertEquals(RendererState.PREBUFFERING, fixture.cycle().state()),
                 () -> assertEquals(1, fixture.cycle().renderCycleCount()),
                 () -> assertEquals(1, fixture.cycle().prebufferCycleCount()),
@@ -103,20 +107,20 @@ class SimulatedAudioRendererCycleTest {
 
     @Test
     void emptyRunningReadWritesSilenceAndCountsOneUnderflow() {
-        Fixture fixture = fixture(new RendererConfig(1, 1, true, 1_000_000L));
+        Fixture fixture = fixture(new RendererConfig(960, 960, true, 1_000_000L));
         fixture.pipeline().start();
-        fixture.pipeline().accept(audio(new byte[]{1, 2, 3, 4}));
+        accept(fixture.pipeline(), patternedPcm(3_840));
         fixture.cycle().begin();
         fixture.cycle().renderPeriod();
 
         fixture.cycle().renderPeriod();
 
         assertAll(
-                () -> assertArrayEquals(new byte[4], fixture.output().lastPeriod()),
+                () -> assertArrayEquals(new byte[3_840], fixture.output().lastPeriod()),
                 () -> assertEquals(RendererState.PREBUFFERING, fixture.cycle().state()),
-                () -> assertEquals(8, fixture.cycle().requestedPcmBytes()),
-                () -> assertEquals(4, fixture.cycle().readPcmBytes()),
-                () -> assertEquals(4, fixture.cycle().silenceBytes()),
+                () -> assertEquals(7_680, fixture.cycle().requestedPcmBytes()),
+                () -> assertEquals(3_840, fixture.cycle().readPcmBytes()),
+                () -> assertEquals(3_840, fixture.cycle().silenceBytes()),
                 () -> assertEquals(1, fixture.cycle().underflowCount()),
                 () -> assertEquals(1, fixture.cycle().rebufferCount())
         );
@@ -138,9 +142,9 @@ class SimulatedAudioRendererCycleTest {
 
     @Test
     void shortReadStaysRunningWhenRebufferingIsDisabled() {
-        Fixture fixture = fixture(new RendererConfig(480, 480, false, 1_000_000L));
+        Fixture fixture = fixture(new RendererConfig(959, 959, false, 1_000_000L));
         fixture.pipeline().start();
-        fixture.pipeline().accept(audio(patternedPcm(1_924)));
+        accept(fixture.pipeline(), patternedPcm(3_840));
         fixture.cycle().begin();
         fixture.cycle().renderPeriod();
 
@@ -159,13 +163,13 @@ class SimulatedAudioRendererCycleTest {
         IllegalStateException failure = new IllegalStateException("output failed");
         PcmRenderCycle cycle = new PcmRenderCycle(
                 pipeline,
-                new RendererConfig(480, 480, true, 1_000_000L),
+                new RendererConfig(960, 960, true, 1_000_000L),
                 (pcm, offset, length) -> {
                     throw failure;
                 }
         );
         pipeline.start();
-        pipeline.accept(audio(patternedPcm(1_920)));
+        accept(pipeline, patternedPcm(3_840));
         cycle.begin();
 
         IllegalStateException thrown = assertThrows(
@@ -186,17 +190,17 @@ class SimulatedAudioRendererCycleTest {
         fixture.pipeline().start();
         fixture.cycle().begin();
         fixture.cycle().renderPeriod();
-        fixture.pipeline().accept(audio(patternedPcm(8)));
+        accept(fixture.pipeline(), patternedPcm(3_840));
         fixture.cycle().renderPeriod();
-        fixture.pipeline().accept(audio(patternedPcm(12)));
+        accept(fixture.pipeline(), patternedPcm(3_840));
 
         fixture.cycle().renderPeriod();
 
         assertAll(
-                () -> assertEquals(12, fixture.cycle().currentBufferBytes()),
+                () -> assertEquals(7_672, fixture.cycle().currentBufferBytes()),
                 () -> assertEquals(0, fixture.cycle().minimumBufferBytes()),
-                () -> assertEquals(12, fixture.cycle().maximumBufferBytes()),
-                () -> assertEquals(16.0 / 3.0, fixture.cycle().averageBufferBytes())
+                () -> assertEquals(7_672, fixture.cycle().maximumBufferBytes()),
+                () -> assertEquals(3_836.0, fixture.cycle().averageBufferBytes())
         );
     }
 
@@ -238,6 +242,15 @@ class SimulatedAudioRendererCycleTest {
 
     private static AudioPacket audio(byte[] pcm) {
         return new AudioPacket(1, 1, 48_000, (byte) 2, (short) 20, pcm);
+    }
+
+    private static void accept(AudioPipeline pipeline, byte[] pcm) {
+        if(pcm.length == 0 || pcm.length % 3_840 != 0) {
+            throw new IllegalArgumentException("Test PCM must contain whole canonical packets");
+        }
+        for(int offset = 0; offset < pcm.length; offset += 3_840) {
+            pipeline.accept(audio(Arrays.copyOfRange(pcm, offset, offset + 3_840)));
+        }
     }
 
     private static byte[] patternedPcm(int length) {

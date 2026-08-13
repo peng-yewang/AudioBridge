@@ -2,8 +2,8 @@
 
 > 更新日期：2026-08-13
 > 当前分支：`feature/android-sender-core`
-> Android Sender Core 实现范围：`develop` 基线 `e5bd6a0` 至 `75e4b9c`
-> 当前阶段：Sender Core 文档同步与 fresh acceptance
+> Android Sender Core final-review 基线：`develop` `e5bd6a0` 至 pre-fix `5cfe63e`
+> 当前阶段：final-review fixes automated green；real-device acceptance pending
 
 ## 当前可运行范围
 
@@ -24,7 +24,9 @@ Android sender 固定为 PCM 48,000 Hz、双声道、signed 16-bit little-endian
 packet 为 20 ms / 960 sample frames / 3,840 PCM bytes / 3,875 Wire bytes。
 `PacketCodec` 只负责结构、长度和 framing validation；上述 canonical cadence/format
 是 sender/Desktop session policy，不能误写成所有结构合法 Wire AUDIO 的全局 codec
-限制。
+限制。Desktop `AudioPipeline` 在握手后只接受 `frameDuration=20` 且 PCM payload
+恰好 3,840 bytes；任一不匹配由 `AudioSession` 计为 protocol error，停止 session
+components 并让 handler 关闭对应 Channel，而不是把非 canonical AUDIO 写入 RingBuffer。
 
 Android 发送 sequence 1 的六字节 HANDSHAKE request，随后等待 Desktop 单独的
 15-byte `HANDSHAKE_RESPONSE`。只有 response correlation、canonical server format 与
@@ -53,6 +55,12 @@ chunk 才发布，stop 时 partial chunk 丢弃。
 Socket close 与 capture stop 用于真正解除 blocking I/O；worker join 使用 bounded
 windows，但若 worker 尚未退出，不提前发布最终 termination 或 reset pool。
 `SenderStatusStore` 是唯一 UI bridge。
+
+`createCapture()` 也在 `AudioBridge-CaptureSetup` lane 执行，而不占用 control lane。
+该 factory 区段使用 non-cancellable ownership handoff：Stop 或 projection revocation 可由
+独立 cleanup lane 立即关闭 transport，但最终 termination 等待 factory 返回或抛出；若
+resource 在 cleanup 已开始后才返回，Controller 先在 resource lock 下登记，再恰好一次
+stop/close，且不会启动 capture。late throw 不覆盖先赢得 race 的正常 Stop/revocation。
 
 ## 使用步骤
 
@@ -108,13 +116,14 @@ secure content、work profile、device/app policy 均可能阻止 capture 或得
 
 | Command | Fresh result |
 |---|---|
-| `.\gradlew.bat clean build --rerun-tasks` | PASS，exit 0，127 actionable tasks；见下方首次 flaky 记录 |
+| `.\gradlew.bat clean build --rerun-tasks` | PASS，exit 0，127/127 actionable tasks executed |
 | `.\gradlew.bat :protocol:test --rerun-tasks` | PASS，exit 0 |
 | `.\gradlew.bat :protocol-netty:test --rerun-tasks` | PASS，exit 0 |
 | `.\gradlew.bat :desktop-app:test --rerun-tasks` | PASS，exit 0 |
 | `.\gradlew.bat :android-app:testDebugUnitTest --rerun-tasks` | PASS，exit 0 |
+| `.\gradlew.bat :android-app:testReleaseUnitTest --rerun-tasks` | PASS，exit 0 |
 | `.\gradlew.bat :android-app:assembleDebug --rerun-tasks` | PASS，exit 0 |
-| `.\gradlew.bat :android-app:lintDebug --rerun-tasks` | PASS，exit 0；生成 HTML lint report |
+| `.\gradlew.bat :android-app:lintDebug` | PASS，exit 0；0 errors / 4 warnings |
 | `git diff --check` | PASS，exit 0；仅 LF-to-CRLF working-copy warnings，无 whitespace error |
 
 Literal XML totals（在各独立 test task 完成后，逐个最新 `TEST-*.xml` 的
@@ -122,27 +131,32 @@ Literal XML totals（在各独立 test task 完成后，逐个最新 `TEST-*.xml
 
 | Task | Suites | Tests | Failures | Errors | Skipped |
 |---|---:|---:|---:|---:|---:|
-| `protocol:test` | 1 | 13 | 0 | 0 | 0 |
+| `protocol:test` | 2 | 19 | 0 | 0 | 0 |
 | `protocol-netty:test` | 1 | 9 | 0 | 0 | 0 |
-| `desktop-app:test` | 27 | 201 | 0 | 0 | 0 |
-| `android-app:testDebugUnitTest` | 12 | 100 | 0 | 0 | 0 |
+| `desktop-app:test` | 27 | 205 | 0 | 0 | 0 |
+| `android-app:testDebugUnitTest` | 12 | 103 | 0 | 0 | 0 |
+| `android-app:testReleaseUnitTest` | 12 | 103 | 0 | 0 | 0 |
 
 Debug APK：
 
 - path：`android-app\build\outputs\apk\debug\android-app-debug.apk`
-- size：28,945,376 bytes
-- SHA-256：`9a7f9de56f9fb23dfc31fabae4dd127b7fe3016ab16fb12aeeeb03b647dc2036`
+- size：28,961,760 bytes
+- SHA-256：`120492d2916a973ab8d99c74f7abe08a750c36824aa28e6c2ee2b60781c3b075`
 
-首次 aggregate fresh run 曾 exit 1：`:android-app:testReleaseUnitTest` 100 tests 中
+先前 aggregate fresh run 曾 exit 1：`:android-app:testReleaseUnitTest` 100 tests 中
 `TcpSenderTransportTest.waitsForFragmentedCorrelatedAcceptanceBeforeSendingExactAudioFrames`
-1 failure，loopback server helper 在等第二个 AUDIO 时得到 EOF。该 focused test 随后
-单独一次与连续十次 `--rerun-tasks` 均通过，未修改实现/测试；原 aggregate command
-fresh retry 再通过。当前证据说明该次 failure 不可稳定复现，但不能证明其原因已修复，
-因此作为 acceptance warning 保留。
+1 failure，loopback server helper 在等第二个 AUDIO 时得到 EOF。Final-review regression
+现已证明 root cause 位于 test helper：旧 `readPacket(InputStream)` 每次调用都新建 decode
+buffer；若一个 socket read 同时取到两个 complete AUDIO frames，第一次 decode 返回后会
+丢弃 buffer 中第二个 frame，下一次 helper call 只能等到 socket close 后得到 EOF。
+现在每个 loopback connection 只创建一个 test-only `PacketReader`，在返回一个 packet 前
+`compact()` 并保留 trailing bytes。production `TcpSenderTransport` 未修改。deterministic
+coalesced-frame test、完整 transport suite debug 连续 5 轮与 release 连续 3 轮均通过；
+因此该历史 EOF 不再列为 unexplained/flaky acceptance warning。
 
 ## Device / manual evidence
 
-fresh `adb devices -l` exit 0，并首次启动 ADB daemon；实际 device listing 只有：
+fresh `adb devices -l` exit 0；实际 device listing 只有：
 
 ```text
 List of devices attached
@@ -185,6 +199,6 @@ Desktop stable prebuffer 固定 60 ms，且尚无 Android-to-Windows latency 测
 - Desktop endpoint retry/fallback、resampling/format conversion 未实现。
 - 无 authorized device；real-device consent、capturable media、audible output、negative
   paths、service teardown 与端到端 latency 未验证，仍是 acceptance blocker。
-- aggregate fresh build 首次出现一次不可复现的 loopback transport release-unit-test
-  EOF；focused 11 次及 aggregate retry 通过，但 root cause 未确认，作为 warning 保留。
+- 历史 loopback EOF 已定位并修复在 test-only sticky-frame reader；production transport
+  未因测试夹具缺陷改变。fresh final-fix matrix 与新 XML totals 见本节最终更新。
 - Protocol v1 仍为 draft；完整互操作、版本演进与安全/Internet transport 不在本阶段。

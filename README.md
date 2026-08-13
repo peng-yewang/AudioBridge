@@ -20,6 +20,12 @@ byte PCM chunks, and waits for an independent 15-byte
 `HANDSHAKE_RESPONSE(ACCEPTED)` before capture starts or AUDIO is sent. Transport
 is TCP; UDP Discovery and automatic reconnection are not implemented.
 
+Desktop treats any post-handshake AUDIO frame that is not exactly 20 ms and
+3,840 PCM bytes as a session protocol error and closes that client. The shared
+`PacketCodec` remains a structural Wire codec: it validates framing and internal
+length consistency without redefining every structurally valid v1 AUDIO frame
+as this current sender cadence.
+
 The Windows production composition opens the default `eRender` / `eMultimedia`
 endpoint only after a legal handshake. It is a strict 48 kHz stereo shared-mode
 WASAPI path with no resampling, conversion, endpoint fallback, or retry. An

@@ -378,6 +378,94 @@ class SenderControllerTest {
     }
 
     @Test(timeout = 10_000)
+    fun userStopClosesTransportWhileFactoryIsBlockedThenCleansLateCaptureExactlyOnce() =
+        withController {
+            val factoryEntered = CountDownLatch(1)
+            val allowFactoryReturn = CountDownLatch(1)
+            val factoryThread = AtomicReference<String?>()
+            val capture = ScriptedCapture(emptyList())
+            val transport = FakeTransport()
+            val controller = controller(
+                capture,
+                transport,
+                createCapture = {
+                    factoryThread.set(Thread.currentThread().name)
+                    factoryEntered.countDown()
+                    check(allowFactoryReturn.await(3, TimeUnit.SECONDS)) {
+                        "Timed out waiting to return the late capture"
+                    }
+                    capture
+                },
+            )
+
+            controller.start(CONFIG)
+            assertTrue("Capture factory did not block", factoryEntered.await(3, TimeUnit.SECONDS))
+            controller.requestStop(SenderStopReason.USER_REQUEST)
+            try {
+                assertTrue(
+                    "Cleanup could not close transport while capture factory was blocked",
+                    transport.closeEntered.await(1, TimeUnit.SECONDS),
+                )
+                assertNull(runBlocking { controller.awaitTermination(100) })
+                assertEquals(SenderState.STOPPING, controller.snapshot.state)
+            } finally {
+                allowFactoryReturn.countDown()
+            }
+
+            val terminal = requireNotNull(runBlocking { controller.awaitTermination(3_000) })
+            assertEquals(SenderState.STOPPED, terminal.state)
+            assertTrue(factoryThread.get()?.startsWith("sender-controller-capture-unit") == true)
+            assertEquals(0, capture.startCalls.get())
+            assertEquals(1, capture.stopCalls.get())
+            assertEquals(1, capture.closeCalls.get())
+            assertEquals(1, transport.closeCalls.get())
+        }
+
+    @Test(timeout = 10_000)
+    fun projectionRevocationClosesTransportAndWaitsForBlockedFactoryToThrow() = withController {
+        val factoryEntered = CountDownLatch(1)
+        val allowFactoryThrow = CountDownLatch(1)
+        val factoryThread = AtomicReference<String?>()
+        val failure = CaptureException("late capture factory failure")
+        val unusedCapture = ScriptedCapture(emptyList())
+        val transport = FakeTransport()
+        val controller = controller(
+            unusedCapture,
+            transport,
+            createCapture = {
+                factoryThread.set(Thread.currentThread().name)
+                factoryEntered.countDown()
+                check(allowFactoryThrow.await(3, TimeUnit.SECONDS)) {
+                    "Timed out waiting to throw from the capture factory"
+                }
+                throw failure
+            },
+        )
+
+        controller.start(CONFIG)
+        assertTrue("Capture factory did not block", factoryEntered.await(3, TimeUnit.SECONDS))
+        controller.requestStop(SenderStopReason.PROJECTION_REVOKED)
+        try {
+            assertTrue(
+                "Cleanup could not close transport while capture factory was blocked",
+                transport.closeEntered.await(1, TimeUnit.SECONDS),
+            )
+            assertNull(runBlocking { controller.awaitTermination(100) })
+            assertEquals(SenderState.STOPPING, controller.snapshot.state)
+        } finally {
+            allowFactoryThrow.countDown()
+        }
+
+        val terminal = requireNotNull(runBlocking { controller.awaitTermination(3_000) })
+        assertEquals(SenderState.STOPPED, terminal.state)
+        assertTrue(factoryThread.get()?.startsWith("sender-controller-capture-unit") == true)
+        assertEquals(1, transport.closeCalls.get())
+        assertEquals(0, unusedCapture.startCalls.get())
+        assertEquals(0, unusedCapture.stopCalls.get())
+        assertEquals(0, unusedCapture.closeCalls.get())
+    }
+
+    @Test(timeout = 10_000)
     fun captureReadFailureBecomesCaptureCapabilityFailure() = withController {
         val failure = CaptureException("read failed")
         val capture = ScriptedCapture(emptyList(), readFailure = failure)
@@ -1051,6 +1139,7 @@ class SenderControllerTest {
         val frames = Collections.synchronizedList(mutableListOf<ByteArray>())
         val connectEntered = CountDownLatch(1)
         val sendEntered = CountDownLatch(1)
+        val closeEntered = CountDownLatch(1)
         val sent = CountDownLatch(expectedSends)
         val closeCalls = AtomicInteger()
         private val closed = CountDownLatch(1)
@@ -1081,6 +1170,7 @@ class SenderControllerTest {
         override fun close() {
             events += "transport-close"
             closeCalls.incrementAndGet()
+            closeEntered.countDown()
             closed.countDown()
             closeFailure?.let { throw it }
         }

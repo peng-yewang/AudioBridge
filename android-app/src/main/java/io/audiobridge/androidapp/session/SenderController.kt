@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -117,9 +118,10 @@ class SenderController private constructor(
             synchronized(resourcesLock) {
                 transport = sessionTransport
             }
-            val sessionCapture = dependencies.createCapture()
-            synchronized(resourcesLock) {
-                capture = sessionCapture
+            val sessionCapture = createAndRegisterCapture()
+            if (shouldStop()) {
+                scheduleCleanup()
+                return
             }
 
             publish(SenderEvent.ServiceStarted)
@@ -362,16 +364,35 @@ class SenderController private constructor(
         runBlockingCleanup(TRANSPORT_CLOSE_NAME, resource::close)
     }
 
+    private suspend fun createAndRegisterCapture(): PlaybackCaptureSource =
+        withContext(
+            NonCancellable + dependencies.captureDispatcher + CoroutineName(CAPTURE_FACTORY_NAME),
+        ) {
+            runCatching {
+                val created = dependencies.createCapture()
+                val cleanupHasWon = synchronized(resourcesLock) {
+                    check(capture == null) { "Playback capture was already registered" }
+                    capture = created
+                    cleanupStarted || terminalDecision.get() != null
+                }
+                if (cleanupHasWon) {
+                    cleanupStep { stopCapture() }
+                    cleanupStep { closeCapture() }
+                }
+                created
+            }
+        }.getOrThrow()
+
     private suspend fun stopCapture() {
         val resource = synchronized(resourcesLock) {
-            if (captureStopped) null else capture.also { captureStopped = true }
+            if (captureStopped) null else capture?.also { captureStopped = true }
         } ?: return
         runBlockingCleanup(CAPTURE_STOP_NAME, resource::stop)
     }
 
     private suspend fun closeCapture() {
         val resource = synchronized(resourcesLock) {
-            if (captureClosed) null else capture.also { captureClosed = true }
+            if (captureClosed) null else capture?.also { captureClosed = true }
         } ?: return
         runBlockingCleanup(CAPTURE_CLOSE_NAME, resource::close)
     }
@@ -494,6 +515,7 @@ class SenderController private constructor(
         private const val CONTROLLER_NAME = "sender-controller"
         private const val LIFECYCLE_NAME = "sender-controller-lifecycle"
         private const val NEGOTIATION_NAME = "sender-controller-negotiation"
+        private const val CAPTURE_FACTORY_NAME = "sender-controller-capture-factory"
         private const val CAPTURE_START_NAME = "sender-controller-capture-start"
         private const val CAPTURE_WORKER_NAME = "sender-controller-capture-worker"
         private const val SENDER_WORKER_NAME = "sender-controller-sender-worker"

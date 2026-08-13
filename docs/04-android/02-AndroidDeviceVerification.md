@@ -97,11 +97,11 @@ cleanup:
 After each started-service case, run the `dumpsys` command above. Do not mark a
 case passed from unit tests or UI text alone.
 
-## Evidence from the 2026-08-13 Task 10 environment
+## Evidence from the 2026-08-13 automated review environment
 
-The final Task 10 device admission output and any consequent device/manual
+The latest final-fix device admission output and any consequent device/manual
 results are recorded in `docs/00-project/01-CurrentStatus.md` and the private
-task report. If no single authorized device was present, APK installation,
+final-fix report. If no single authorized device was present, APK installation,
 consent, capturable-media playback, real network/audio behavior, audible output,
 negative paths, and service teardown remain explicitly unexecuted acceptance
 items; the commands above are the reproduction path.

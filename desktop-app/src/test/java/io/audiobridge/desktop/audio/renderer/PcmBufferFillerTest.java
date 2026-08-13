@@ -5,6 +5,8 @@ import io.audiobridge.desktop.audio.pipeline.AudioPipeline;
 import io.audiobridge.protocol.message.AudioPacket;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -18,8 +20,8 @@ class PcmBufferFillerTest {
     void prebufferingWritesSilenceWithoutConsumingPcm() {
         AudioPipeline pipeline = pipeline();
         pipeline.start();
-        pipeline.accept(audio(new byte[] {1, 2, 3, 4}));
-        PcmBufferFiller filler = new PcmBufferFiller(pipeline, 2, true);
+        pipeline.accept(audio(patternedPcm(3_840)));
+        PcmBufferFiller filler = new PcmBufferFiller(pipeline, 961, true);
         byte[] destination = new byte[] {9, 9, 9, 9};
 
         filler.begin();
@@ -29,7 +31,7 @@ class PcmBufferFillerTest {
         assertAll(
                 () -> assertEquals(0, read),
                 () -> assertArrayEquals(new byte[4], destination),
-                () -> assertEquals(4, pipeline.bufferedBytes()),
+                () -> assertEquals(3_840, pipeline.bufferedBytes()),
                 () -> assertEquals(RendererState.PREBUFFERING, filler.state()),
                 () -> assertEquals(1, filler.prebufferCycleCount()),
                 () -> assertEquals(4, filler.silenceBytes())
@@ -40,7 +42,7 @@ class PcmBufferFillerTest {
     void readsVariableAlignedRequestSizesAfterPrebuffering() {
         AudioPipeline pipeline = pipeline();
         pipeline.start();
-        pipeline.accept(audio(new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}));
+        pipeline.accept(audio(patternedPcm(3_840)));
         PcmBufferFiller filler = new PcmBufferFiller(pipeline, 2, true);
         byte[] destination = new byte[12];
 
@@ -67,7 +69,7 @@ class PcmBufferFillerTest {
     void fullReadDoesNotCountSilenceOrUnderflow() {
         AudioPipeline pipeline = pipeline();
         pipeline.start();
-        pipeline.accept(audio(new byte[] {1, 2, 3, 4, 5, 6, 7, 8}));
+        pipeline.accept(audio(patternedPcm(3_840)));
         PcmBufferFiller filler = new PcmBufferFiller(pipeline, 1, true);
         byte[] destination = new byte[8];
 
@@ -88,20 +90,18 @@ class PcmBufferFillerTest {
     void shortReadZeroFillsSuffixAndReentersPrebufferingAfterCommit() {
         AudioPipeline pipeline = pipeline();
         pipeline.start();
-        pipeline.accept(audio(patternedPcm(8)));
+        byte[] source = patternedPcm(3_840);
+        pipeline.accept(audio(source));
         PcmBufferFiller filler = new PcmBufferFiller(pipeline, 2, true);
-        byte[] destination = new byte[12];
+        byte[] destination = new byte[3_844];
 
         filler.begin();
-        int read = filler.prepare(destination, 0, 12);
-        filler.commit(12, read);
+        int read = filler.prepare(destination, 0, 3_844);
+        filler.commit(3_844, read);
 
         assertAll(
-                () -> assertEquals(8, read),
-                () -> assertArrayEquals(
-                        new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0},
-                        destination
-                ),
+                () -> assertEquals(3_840, read),
+                () -> assertArrayEquals(Arrays.copyOf(source, 3_844), destination),
                 () -> assertEquals(RendererState.PREBUFFERING, filler.state()),
                 () -> assertEquals(1, filler.underflowCount()),
                 () -> assertEquals(1, filler.rebufferCount()),
@@ -113,22 +113,23 @@ class PcmBufferFillerTest {
     void remainsInPrebufferingUntilTheThresholdIsReachedAfterAnUnderflow() {
         AudioPipeline pipeline = pipeline();
         pipeline.start();
-        pipeline.accept(audio(patternedPcm(8)));
-        PcmBufferFiller filler = new PcmBufferFiller(pipeline, 2, true);
-        byte[] destination = new byte[12];
+        pipeline.accept(audio(patternedPcm(3_840)));
+        pipeline.accept(audio(patternedPcm(3_840)));
+        PcmBufferFiller filler = new PcmBufferFiller(pipeline, 1_920, true);
+        byte[] destination = new byte[7_684];
 
         filler.begin();
-        int firstRead = filler.prepare(destination, 0, 12);
-        filler.commit(12, firstRead);
-        pipeline.accept(audio(new byte[] {9, 10, 11, 12}));
+        int firstRead = filler.prepare(destination, 0, 7_684);
+        filler.commit(7_684, firstRead);
+        pipeline.accept(audio(patternedPcm(3_840)));
         int secondRead = filler.prepare(destination, 0, 4);
         filler.commit(4, secondRead);
-        pipeline.accept(audio(new byte[] {13, 14, 15, 16}));
+        pipeline.accept(audio(patternedPcm(3_840)));
         int thirdRead = filler.prepare(destination, 0, 4);
         filler.commit(4, thirdRead);
 
         assertAll(
-                () -> assertEquals(8, firstRead),
+                () -> assertEquals(7_680, firstRead),
                 () -> assertEquals(0, secondRead),
                 () -> assertEquals(4, thirdRead),
                 () -> assertEquals(RendererState.RUNNING, filler.state()),
@@ -205,19 +206,19 @@ class PcmBufferFillerTest {
 
         int firstRead = filler.prepare(destination, 0, 4);
         filler.commit(4, firstRead);
-        pipeline.accept(audio(patternedPcm(8)));
+        pipeline.accept(audio(patternedPcm(3_840)));
         int secondRead = filler.prepare(destination, 0, 4);
         filler.commit(4, secondRead);
-        pipeline.accept(audio(patternedPcm(12)));
+        pipeline.accept(audio(patternedPcm(3_840)));
         int thirdRead = filler.prepare(destination, 0, 4);
         filler.commit(4, thirdRead);
 
         assertAll(
                 () -> assertEquals(3, filler.renderCycleCount()),
-                () -> assertEquals(12, filler.currentBufferBytes()),
+                () -> assertEquals(7_672, filler.currentBufferBytes()),
                 () -> assertEquals(0, filler.minimumBufferBytes()),
-                () -> assertEquals(12, filler.maximumBufferBytes()),
-                () -> assertEquals(16.0 / 3.0, filler.averageBufferBytes())
+                () -> assertEquals(7_672, filler.maximumBufferBytes()),
+                () -> assertEquals(3_836.0, filler.averageBufferBytes())
         );
     }
 
@@ -225,7 +226,7 @@ class PcmBufferFillerTest {
     void reusesTheDestinationArrayAcrossPreparedRanges() {
         AudioPipeline pipeline = pipeline();
         pipeline.start();
-        pipeline.accept(audio(new byte[] {1, 2, 3, 4, 5, 6, 7, 8}));
+        pipeline.accept(audio(patternedPcm(3_840)));
         PcmBufferFiller filler = new PcmBufferFiller(pipeline, 1, false);
         byte[] destination = new byte[4];
 

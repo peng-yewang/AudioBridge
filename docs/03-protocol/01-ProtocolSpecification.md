@@ -88,7 +88,7 @@ The payload is `sampleRate:i32 | channels:u8 | frameDuration:i16 | pcmLength:i32
 
 TCP does not preserve write boundaries. The decoder retains incomplete data and emits every complete frame available; no payload may read into a later frame.
 
-The shared decoder rejects invalid Magic, unsupported version, unknown or reserved type, negative/oversized payload, wrong fixed length, unknown handshake-response status, unknown control command, and Audio length mismatch. Session/audio layers separately enforce negotiated format, four-byte sample-frame alignment, and current cadence. Malformed frames and unsupported/unknown wire versions receive no response and the desktop closes the connection. `HANDSHAKE_RESPONSE` is written only after a decoded, version-1 `HANDSHAKE` reaches session policy.
+The shared decoder rejects invalid Magic, unsupported version, unknown or reserved type, negative/oversized payload, wrong fixed length, unknown handshake-response status, unknown control command, and Audio length mismatch. Session/audio layers separately enforce negotiated format and current canonical cadence. The Desktop receiver treats any post-handshake AUDIO whose `frameDuration` is not `20` or whose PCM payload is not exactly `3840` bytes as a protocol error and closes that client; this semantic close policy is deliberately outside `PacketCodec`. Malformed frames and unsupported/unknown wire versions receive no response and the desktop closes the connection. `HANDSHAKE_RESPONSE` is written only after a decoded, version-1 `HANDSHAKE` reaches session policy.
 
 `common` and `protocol` target Java 17 and are Android-safe. `protocol-netty`
 targets Java 21 and contains only the Desktop Netty adapters, which delegate

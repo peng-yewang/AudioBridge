@@ -282,7 +282,7 @@ class AudioSessionTest {
         assertTrue(session.pipeline().metrics().running());
 
         ticker.set(300);
-        session.onAudio(audio(7, 700, 48000, 2, new byte[4]));
+        session.onAudio(audio(7, 700, 48000, 2, new byte[3_840]));
 
         SessionMetrics metrics = session.metrics();
         assertAll(
@@ -291,7 +291,7 @@ class AudioSessionTest {
                 () -> assertEquals(300, metrics.lastActivityNanos()),
                 () -> assertEquals(1, metrics.handshakePacketCount()),
                 () -> assertEquals(1, metrics.audioPacketCount()),
-                () -> assertEquals(4, metrics.audioBytes()),
+                () -> assertEquals(3_840, metrics.audioBytes()),
                 () -> assertEquals(1, metrics.pipeline().acceptedPacketCount())
         );
     }
@@ -359,6 +359,54 @@ class AudioSessionTest {
                 () -> assertEquals(SessionState.FAILED, session.state()),
                 () -> assertEquals(1, session.metrics().protocolErrorCount()),
                 () -> assertEquals(0, session.metrics().pipelineErrorCount()),
+                () -> assertEquals(0, session.metrics().audioPacketCount())
+        );
+    }
+
+    @Test
+    void nonTwentyMillisecondAudioFailsAsProtocolErrorWithoutStreaming() {
+        AudioSession session = readySession();
+
+        SessionException failure = assertThrows(
+                SessionException.class,
+                () -> session.onAudio(audio(
+                        1,
+                        1,
+                        48_000,
+                        2,
+                        10,
+                        new byte[3_840]
+                ))
+        );
+
+        assertAll(
+                () -> assertTrue(failure.getMessage().contains("20 ms")),
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertEquals(1, session.metrics().protocolErrorCount()),
+                () -> assertEquals(0, session.metrics().audioPacketCount())
+        );
+    }
+
+    @Test
+    void nonCanonicalPcmLengthFailsAsProtocolErrorWithoutStreaming() {
+        AudioSession session = readySession();
+
+        SessionException failure = assertThrows(
+                SessionException.class,
+                () -> session.onAudio(audio(
+                        1,
+                        1,
+                        48_000,
+                        2,
+                        20,
+                        new byte[8]
+                ))
+        );
+
+        assertAll(
+                () -> assertTrue(failure.getMessage().contains("3840")),
+                () -> assertEquals(SessionState.FAILED, session.state()),
+                () -> assertEquals(1, session.metrics().protocolErrorCount()),
                 () -> assertEquals(0, session.metrics().audioPacketCount())
         );
     }
@@ -534,12 +582,23 @@ class AudioSessionTest {
             int channels,
             byte[] pcm
     ) {
+        return audio(sequence, timestamp, sampleRate, channels, 20, pcm);
+    }
+
+    private static AudioPacket audio(
+            long sequence,
+            long timestamp,
+            int sampleRate,
+            int channels,
+            int frameDurationMs,
+            byte[] pcm
+    ) {
         return new AudioPacket(
                 sequence,
                 timestamp,
                 sampleRate,
                 (byte) channels,
-                (short) 20,
+                (short) frameDurationMs,
                 pcm
         );
     }

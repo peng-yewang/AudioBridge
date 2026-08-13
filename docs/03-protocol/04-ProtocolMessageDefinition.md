@@ -41,7 +41,9 @@ frameDuration:i16 | pcmLength:i32 | pcmData:byte[pcmLength]`. Length is
 is expressed in milliseconds. The current sender emits 48,000 Hz, 2 channels,
 20 ms, 3,840 PCM bytes, making a 3,875-byte complete frame. PCM samples are
 lossless signed 16-bit little-endian. These canonical cadence/format checks are
-sender/Desktop session policy; the codec's AUDIO checks remain structural.
+sender/Desktop session policy; the codec's AUDIO checks remain structural. A
+post-handshake frame with any other duration or PCM byte count is rejected by
+the current Desktop session as a protocol error and that connection is closed.
 
 ## HEARTBEAT (`0x04`) and CONTROL (`0x05`)
 

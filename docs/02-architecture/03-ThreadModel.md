@@ -131,7 +131,7 @@ backing single-thread executors must all be distinct:
 | Lane | Blocking ownership |
 |---|---|
 | control | state serialization, lifecycle decisions, throttled snapshot publication |
-| capture | projection/capture setup, TCP connect plus handshake, `AudioRecord.start/read` |
+| capture | projection/capture factory/setup, TCP connect plus handshake, `AudioRecord.start/read` |
 | sender | ready-slot polling, Wire encoding, blocking socket writes |
 | cleanup | socket close and capture stop/release used to unblock workers |
 
@@ -148,6 +148,15 @@ pool; neither lane calls APIs owned by the other. Cleanup closes the socket,
 stops capture, cancels workers, and waits in bounded windows. If a blocking
 worker remains alive, terminal publication and pool reset are deferred until
 that worker really exits; a timeout alone does not falsely report termination.
+
+Capture construction itself is a blocking Android-framework boundary and runs
+in a non-cancellable section on the capture lane, never on the serialized
+control lane. If Stop or projection revocation wins while construction is
+blocked, the independent cleanup lane can close the published transport at
+once, but termination remains pending. A capture returned after cleanup began
+is registered under the resource lock, then stopped and closed exactly once
+before lifecycle completion; a late factory exception cannot replace the first
+terminal Stop decision.
 
 The service enters media-projection foreground mode only after it atomically
 claims one valid START. A cold STOP, malformed command, or duplicate START does

@@ -69,8 +69,10 @@ The future may complete on the renderer thread, but `AudioChannelHandler` posts
 
 ## 4. Runtime and protocol failures
 
-- Audio before `READY`, repeated handshake, incompatible audio metadata, and
-  control in an illegal state are protocol failures.
+- Audio before `READY`, repeated handshake, incompatible audio metadata,
+  non-20 ms duration, non-3,840-byte PCM payload, and control in an illegal
+  state are protocol failures. Such AUDIO never reaches the RingBuffer; the
+  Session enters `FAILED` and the handler closes the Channel.
 - The first valid audio packet transitions `READY -> STREAMING`.
 - Heartbeats update activity for a live Session without changing state.
 - A syntactically valid but unsupported control in `READY`/`STREAMING` is

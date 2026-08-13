@@ -37,15 +37,16 @@ class AudioPipelineTest {
     }
 
     @Test
-    void acceptsMatchingAlignedAudioAfterStart() {
-        AudioPipeline pipeline = pipeline(16);
-        byte[] pcm = frames(1, 2);
+    void acceptsCanonicalTwentyMillisecondAudioAfterStart() {
+        AudioPipeline pipeline = pipeline(7_680);
+        byte[] pcm = new byte[3_840];
+        Arrays.fill(pcm, (byte) 0x5a);
         pipeline.start();
 
         pipeline.accept(audio(11, 101, 48000, 2, pcm));
 
-        byte[] destination = new byte[8];
-        assertEquals(8, pipeline.read(destination, 0, destination.length));
+        byte[] destination = new byte[3_840];
+        assertEquals(3_840, pipeline.read(destination, 0, destination.length));
         assertArrayEquals(pcm, destination);
         assertAll(
                 () -> assertTrue(pipeline.metrics().running()),
@@ -57,14 +58,48 @@ class AudioPipelineTest {
     }
 
     @Test
+    void rejectsNonCanonicalFrameDurationWithoutChangingTheBuffer() {
+        AudioPipeline pipeline = pipeline(7_680);
+        pipeline.start();
+
+        IllegalArgumentException failure = assertThrows(
+                IllegalArgumentException.class,
+                () -> pipeline.accept(audio(1, 1, 48_000, 2, 10, new byte[3_840]))
+        );
+
+        assertAll(
+                () -> assertTrue(failure.getMessage().contains("20 ms")),
+                () -> assertEquals(0, pipeline.bufferedBytes()),
+                () -> assertEquals(1, pipeline.metrics().rejectedPacketCount())
+        );
+    }
+
+    @Test
+    void rejectsAlignedNonCanonicalPcmLengthWithoutChangingTheBuffer() {
+        AudioPipeline pipeline = pipeline(7_680);
+        pipeline.start();
+
+        IllegalArgumentException failure = assertThrows(
+                IllegalArgumentException.class,
+                () -> pipeline.accept(audio(1, 1, 48_000, 2, 20, new byte[8]))
+        );
+
+        assertAll(
+                () -> assertTrue(failure.getMessage().contains("3840")),
+                () -> assertEquals(0, pipeline.bufferedBytes()),
+                () -> assertEquals(1, pipeline.metrics().rejectedPacketCount())
+        );
+    }
+
+    @Test
     void rejectsMismatchedOrUnalignedAudioWithoutChangingTheBuffer() {
-        AudioPipeline pipeline = pipeline(16);
+        AudioPipeline pipeline = pipeline(3_840);
         pipeline.start();
 
         assertThrows(IllegalArgumentException.class,
-                () -> pipeline.accept(audio(1, 1, 44100, 2, frame(1))));
+                () -> pipeline.accept(audio(1, 1, 44100, 2, new byte[3_840])));
         assertThrows(IllegalArgumentException.class,
-                () -> pipeline.accept(audio(2, 2, 48000, 1, frame(2))));
+                () -> pipeline.accept(audio(2, 2, 48000, 1, new byte[3_840])));
         assertThrows(IllegalArgumentException.class,
                 () -> pipeline.accept(audio(3, 3, 48000, 2, new byte[6])));
 
@@ -87,8 +122,8 @@ class AudioPipelineTest {
 
     @Test
     void rejectsPacketsBeforeStartAndAfterIdempotentStop() {
-        AudioPipeline pipeline = pipeline(8);
-        AudioPacket packet = audio(1, 2, 48000, 2, frame(1));
+        AudioPipeline pipeline = pipeline(3_840);
+        AudioPacket packet = audio(1, 2, 48000, 2, new byte[3_840]);
 
         assertThrows(IllegalStateException.class, () -> pipeline.accept(packet));
         pipeline.start();
@@ -103,9 +138,9 @@ class AudioPipelineTest {
 
     @Test
     void resetStopsAndClearsBufferCountersAndPacketTimeState() {
-        AudioPipeline pipeline = pipeline(8);
+        AudioPipeline pipeline = pipeline(3_840);
         pipeline.start();
-        pipeline.accept(audio(17, 1234, 48000, 2, frames(1, 2)));
+        pipeline.accept(audio(17, 1234, 48000, 2, new byte[3_840]));
         pipeline.read(new byte[4], 0, 4);
 
         pipeline.reset();
@@ -127,33 +162,41 @@ class AudioPipelineTest {
 
     @Test
     void exposesRingOverflowMetricsAndNewestAudio() {
-        AudioPipeline pipeline = pipeline(8);
+        AudioPipeline pipeline = pipeline(7_680);
         pipeline.start();
-        pipeline.accept(audio(1, 1, 48000, 2, frames(1, 2)));
+        byte[] first = filledPcm(1);
+        byte[] second = filledPcm(2);
+        byte[] third = filledPcm(3);
+        pipeline.accept(audio(1, 1, 48000, 2, first));
 
-        pipeline.accept(audio(2, 2, 48000, 2, frame(3)));
+        pipeline.accept(audio(2, 2, 48000, 2, second));
+        pipeline.accept(audio(3, 3, 48000, 2, third));
 
-        byte[] destination = new byte[8];
-        assertEquals(8, pipeline.read(destination, 0, 8));
-        assertArrayEquals(frames(2, 3), destination);
+        byte[] destination = new byte[7_680];
+        assertEquals(7_680, pipeline.read(destination, 0, destination.length));
+        byte[] expected = new byte[7_680];
+        System.arraycopy(second, 0, expected, 0, second.length);
+        System.arraycopy(third, 0, expected, second.length, third.length);
+        assertArrayEquals(expected, destination);
         assertEquals(1, pipeline.metrics().buffer().overflowCount());
-        assertEquals(4, pipeline.metrics().buffer().overflowDroppedBytes());
+        assertEquals(3_840, pipeline.metrics().buffer().overflowDroppedBytes());
     }
 
     @Test
     void underflowReturnsActualBytesAndDoesNotGenerateSilence() {
-        AudioPipeline pipeline = pipeline(8);
+        AudioPipeline pipeline = pipeline(3_840);
         pipeline.start();
-        pipeline.accept(audio(1, 1, 48000, 2, frame(9)));
-        byte[] destination = new byte[8];
+        byte[] pcm = filledPcm(9);
+        pipeline.accept(audio(1, 1, 48000, 2, pcm));
+        byte[] destination = new byte[3_844];
         Arrays.fill(destination, (byte) 0x55);
 
-        assertEquals(4, pipeline.read(destination, 0, 8));
+        assertEquals(3_840, pipeline.read(destination, 0, destination.length));
 
-        assertArrayEquals(
-                new byte[]{9, 9, 9, 9, 0x55, 0x55, 0x55, 0x55},
-                destination
-        );
+        byte[] expected = new byte[3_844];
+        Arrays.fill(expected, 0, 3_840, (byte) 9);
+        Arrays.fill(expected, 3_840, expected.length, (byte) 0x55);
+        assertArrayEquals(expected, destination);
         assertEquals(1, pipeline.metrics().buffer().underflowCount());
     }
 
@@ -162,14 +205,14 @@ class AudioPipelineTest {
         PausingReadWriteLock lifecycleLock = new PausingReadWriteLock();
         AudioPipeline pipeline = new AudioPipeline(
                 PcmAudioFormat.DESKTOP_PCM,
-                8,
+                3_840,
                 lifecycleLock
         );
         pipeline.start();
         AtomicBoolean resetReturned = new AtomicBoolean();
 
         Thread producer = new Thread(
-                () -> pipeline.accept(audio(1, 2, 48000, 2, frame(7))),
+                () -> pipeline.accept(audio(1, 2, 48000, 2, filledPcm(7))),
                 "pipeline-producer"
         );
         Thread resetter = new Thread(() -> {
@@ -207,12 +250,23 @@ class AudioPipelineTest {
             int channels,
             byte[] pcm
     ) {
+        return audio(sequence, timestamp, sampleRate, channels, 20, pcm);
+    }
+
+    private static AudioPacket audio(
+            long sequence,
+            long timestamp,
+            int sampleRate,
+            int channels,
+            int frameDurationMs,
+            byte[] pcm
+    ) {
         return new AudioPacket(
                 sequence,
                 timestamp,
                 sampleRate,
                 (byte) channels,
-                (short) 20,
+                (short) frameDurationMs,
                 pcm
         );
     }
@@ -221,16 +275,10 @@ class AudioPipelineTest {
         return audio(1, 1, 48_000, 2, pcm);
     }
 
-    private static byte[] frames(int... values) {
-        byte[] result = new byte[values.length * 4];
-        for(int index = 0; index < values.length; index++) {
-            Arrays.fill(result, index * 4, index * 4 + 4, (byte) values[index]);
-        }
-        return result;
-    }
-
-    private static byte[] frame(int value) {
-        return frames(value);
+    private static byte[] filledPcm(int value) {
+        byte[] pcm = new byte[3_840];
+        Arrays.fill(pcm, (byte) value);
+        return pcm;
     }
 
     private static final class PausingReadWriteLock implements ReadWriteLock {

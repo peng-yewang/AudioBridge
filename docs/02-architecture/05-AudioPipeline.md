@@ -67,8 +67,9 @@ AudioPipelineMetrics metrics();
 ```
 
 - `start` and `stop` are idempotent.
-- `accept` is valid only while running and validates packet format plus
-  sample-frame alignment before changing the buffer.
+- `accept` is valid only while running and enforces current Desktop session
+  policy before changing the buffer: 48,000 Hz, two channels,
+  `frameDuration=20`, and exactly 3,840 PCM bytes.
 - `read` is non-waiting and copies only available aligned bytes; it never
   creates silence.
 - Renderer-side `PcmBufferFiller` owns prebuffer, zero-fill, underflow, and
@@ -79,6 +80,12 @@ AudioPipelineMetrics metrics();
 
 Packet acceptance uses a non-waiting shared lifecycle lock. Lifecycle changes
 use the exclusive side only at start/stop/reset boundaries.
+
+`AudioSession` maps these canonical cadence/length rejections to protocol
+failure. It does not count the packet or enter STREAMING, and the Netty handler
+closes the client through the existing session abort path. Structural decoding
+still permits other internally consistent AUDIO lengths so the shared codec
+does not silently narrow the draft Wire schema.
 
 ## 4. Fixed-capacity RingBuffer
 
