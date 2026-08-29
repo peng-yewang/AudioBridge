@@ -139,14 +139,14 @@ Literal XML totals（在各独立 test task 完成后，逐个最新 `TEST-*.xml
 | `protocol:test` | 2 | 19 | 0 | 0 | 0 |
 | `protocol-netty:test` | 1 | 9 | 0 | 0 | 0 |
 | `desktop-app:test` | 27 | 205 | 0 | 0 | 0 |
-| `android-app:testDebugUnitTest` | 12 | 103 | 0 | 0 | 0 |
-| `android-app:testReleaseUnitTest` | 12 | 103 | 0 | 0 | 0 |
+| `android-app:testDebugUnitTest` | 12 | 105 | 0 | 0 | 0 |
+| `android-app:testReleaseUnitTest` | 12 | 105 | 0 | 0 | 0 |
 
 Debug APK：
 
 - path：`android-app\build\outputs\apk\debug\android-app-debug.apk`
 - size：28,961,760 bytes
-- SHA-256：`120492d2916a973ab8d99c74f7abe08a750c36824aa28e6c2ee2b60781c3b075`
+- SHA-256：`2d110aa64a8e32669b39e5e44b019310c1add311c065d94ecf79298f8b675c2f`
 
 先前 aggregate fresh run 曾 exit 1：`:android-app:testReleaseUnitTest` 100 tests 中
 `TcpSenderTransportTest.waitsForFragmentedCorrelatedAcceptanceBeforeSendingExactAudioFrames`
