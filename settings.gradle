@@ -1,7 +1,17 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
 rootProject.name = "AudioBridge"
 
 include(
         ":common",
         ":protocol",
-        ":desktop-app"
+        ":protocol-netty",
+        ":desktop-app",
+        ":android-app"
 )

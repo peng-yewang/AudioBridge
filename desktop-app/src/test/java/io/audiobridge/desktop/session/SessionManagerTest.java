@@ -1069,7 +1069,7 @@ class SessionManagerTest {
     }
 
     private static AudioPacket audio() {
-        return new AudioPacket(3, 4, 48000, (byte) 2, (short) 20, new byte[4]);
+        return new AudioPacket(3, 4, 48000, (byte) 2, (short) 20, new byte[3_840]);
     }
 
     private static HandshakeDecision acceptHandshake(

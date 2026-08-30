@@ -837,19 +837,35 @@ class WasapiAudioRendererTest {
     }
 
     private static void accept(AudioPipeline pipeline, byte[] pcm) {
-        int maximumPacketBytes = 60_000;
+        if(pipeline.bufferedBytes() != 0) {
+            throw new IllegalArgumentException("Test pipeline must be empty before preloading PCM");
+        }
+        if(pcm.length > pipeline.capacityBytes()) {
+            throw new IllegalArgumentException("Test PCM must fit in the pipeline capacity");
+        }
+        int canonicalPacketBytes = 3_840;
+        int prefixBytes = Math.floorMod(-pcm.length, canonicalPacketBytes);
+        byte[] padded = new byte[Math.addExact(prefixBytes, pcm.length)];
+        System.arraycopy(pcm, 0, padded, prefixBytes, pcm.length);
         long sequence = 1L;
-        for(int offset = 0; offset < pcm.length; offset += maximumPacketBytes) {
-            int length = Math.min(maximumPacketBytes, pcm.length - offset);
+        for(int offset = 0; offset < padded.length; offset += canonicalPacketBytes) {
             pipeline.accept(new AudioPacket(
                     sequence,
                     sequence,
                     48_000,
                     (byte) 2,
                     (short) 20,
-                    Arrays.copyOfRange(pcm, offset, offset + length)
+                    Arrays.copyOfRange(padded, offset, offset + canonicalPacketBytes)
             ));
             sequence++;
+        }
+        int excessBytes = pipeline.bufferedBytes() - pcm.length;
+        if(excessBytes > 0) {
+            byte[] discarded = new byte[excessBytes];
+            int read = pipeline.read(discarded, 0, discarded.length);
+            if(read != discarded.length) {
+                throw new AssertionError("Could not remove canonical test-packet padding");
+            }
         }
     }
 

@@ -1,9 +1,16 @@
 # AudioBridge Audio Pipeline
 
-> Desktop WASAPI Renderer status: implemented
-> Last updated: 2026-07-30
+> Desktop WASAPI Renderer and Android Sender Core status: implemented
+> Last updated: 2026-08-13
 
 ## 1. Implemented paths
+
+The complete implemented direction is:
+
+```text
+eligible Android playback -> AudioRecord -> four-slot PCM pool
+  -> TCP/Wire AUDIO -> Netty Desktop session -> PcmRingBuffer -> WASAPI endpoint
+```
 
 The public Desktop application uses the production path:
 
@@ -35,11 +42,18 @@ Desktop accepts exactly PCM 48000 Hz, stereo, signed 16-bit little-endian:
 | Stable prebuffer | 2880 frames / 11520 bytes / 60 ms |
 | RingBuffer capacity | 4800 frames / 19200 bytes / 100 ms |
 | Typical 20 ms wire PCM payload | 3840 bytes |
+| Android sender pool | 4 slots / 15360 PCM bytes / 80 ms nominal capacity |
+| Complete normal Android AUDIO frame | 3875 bytes |
 
 Wire v1 does not carry encoding, signedness, or byte order; they are fixed by
 the current protocol contract. There is no resampler or format converter. The
 60 ms prebuffer means current implementation evidence cannot support a target
 end-to-end latency below 50 ms.
+
+The Android sender policy is exact 20 ms cadence: 960 stereo sample frames,
+3,840 PCM bytes, `frameDuration=20` milliseconds. This is sender/session policy,
+not a structural restriction imposed by the shared `PacketCodec` on every
+possible Wire AUDIO packet.
 
 ## 3. AudioPipeline contract
 
@@ -53,8 +67,9 @@ AudioPipelineMetrics metrics();
 ```
 
 - `start` and `stop` are idempotent.
-- `accept` is valid only while running and validates packet format plus
-  sample-frame alignment before changing the buffer.
+- `accept` is valid only while running and enforces current Desktop session
+  policy before changing the buffer: 48,000 Hz, two channels,
+  `frameDuration=20`, and exactly 3,840 PCM bytes.
 - `read` is non-waiting and copies only available aligned bytes; it never
   creates silence.
 - Renderer-side `PcmBufferFiller` owns prebuffer, zero-fill, underflow, and
@@ -65,6 +80,12 @@ AudioPipelineMetrics metrics();
 
 Packet acceptance uses a non-waiting shared lifecycle lock. Lifecycle changes
 use the exclusive side only at start/stop/reset boundaries.
+
+`AudioSession` maps these canonical cadence/length rejections to protocol
+failure. It does not count the packet or enter STREAMING, and the Netty handler
+closes the client through the existing session abort path. Structural decoding
+still permits other internally consistent AUDIO lengths so the shared codec
+does not silently narrow the draft Wire schema.
 
 ## 4. Fixed-capacity RingBuffer
 
@@ -108,7 +129,34 @@ Its project-controlled native call containers and pointer views are also fixed;
 JNA 5.19.1's public invocation implementation retains a measured 120-byte Java
 heap allocation per full event service pass.
 
-## 6. Validation boundaries
+## 6. Android capture and handoff
+
+Production capture requests Android playback capture for `USAGE_MEDIA`,
+`USAGE_GAME`, and `USAGE_UNKNOWN` at 48,000 Hz, stereo, PCM 16-bit. The
+`AudioRecord` buffer is at least the platform minimum and at least four normal
+chunks. Short aligned reads accumulate into the current pool slot. Only a
+complete 3,840-byte chunk is published; a partial final chunk is returned to the
+pool during stop and never advertised as 20 ms. Non-four-byte-aligned, negative,
+or oversized results are capture failures.
+
+The pool preallocates four slots, each with a 3,840-byte PCM array and a
+3,875-byte Wire array. Ownership moves exactly:
+
+```text
+FREE -> CAPTURE -> READY -> SENDER -> FREE
+```
+
+If no free slot is available, capture reclaims/drops the oldest READY slot when
+possible, preserving the newest audio. It never overwrites a SENDER-owned slot;
+if all slots are capture/sender-owned, the new capture opportunity is counted as
+a contention drop. Queues cannot grow.
+
+Playback capture is not universal system-audio access. Android 10+ is required;
+the source application must permit capture, use a capturable profile/usage, and
+run in the same user profile. DRM, secure-content, work-profile, device, or app
+policy may yield silence or deny capture.
+
+## 7. Validation boundaries
 
 Ordinary tests use fake/simulated streams to cover exact bytes, buffering,
 asynchronous readiness, startup/runtime failure, repeated close, resource order,
@@ -121,10 +169,10 @@ attempts an exact precomputed tone path. It does not skip incompatible formats,
 fall back, retry, or enable automatic conversion. Passing fake/unit tests do not
 prove listening quality, OS-wide leak freedom, or end-to-end latency.
 
-## 7. Deferred work
+## 8. Deferred work
 
 Device picker, default-device hot switch, retry/fallback, exclusive mode,
-resampling/format conversion, measured latency tuning, Android capture/sending,
-and UDP Discovery remain unimplemented. A lock-free buffer is not planned
+resampling/format conversion, measured latency tuning, UDP Discovery, and
+automatic reconnect remain unimplemented. A lock-free buffer is not planned
 unless profiling demonstrates that the current short critical sections are a
 problem.

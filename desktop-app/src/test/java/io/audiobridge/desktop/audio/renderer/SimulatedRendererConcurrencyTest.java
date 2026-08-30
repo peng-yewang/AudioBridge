@@ -29,13 +29,15 @@ class SimulatedRendererConcurrencyTest {
     private static final Duration PROFILE_TIMEOUT = Duration.ofSeconds(15);
     private static final Duration PROFILE_BUDGET = Duration.ofSeconds(10);
     private static final int FRAME_BYTES = 4;
-    private static final int PERIOD_FRAMES = 480;
-    private static final int PERIOD_BYTES = PERIOD_FRAMES * FRAME_BYTES;
+    private static final int RENDER_PERIOD_FRAMES = 480;
+    private static final int RENDER_PERIOD_BYTES = RENDER_PERIOD_FRAMES * FRAME_BYTES;
+    private static final int PACKET_FRAMES = 960;
+    private static final int PACKET_BYTES = PACKET_FRAMES * FRAME_BYTES;
     private static final int ACTIVE_PHASES = 105;
     private static final int PERIODS_PER_ACTIVE_PHASE = 2;
     private static final int DRAIN_PHASES = 10;
     private static final int TOTAL_FRAMES =
-            ACTIVE_PHASES * PERIODS_PER_ACTIVE_PHASE * PERIOD_FRAMES;
+            ACTIVE_PHASES * PERIODS_PER_ACTIVE_PHASE * PACKET_FRAMES;
     private static final long MAXIMUM_JITTER_NANOS = 500_000L;
 
     @Test
@@ -148,7 +150,7 @@ class SimulatedRendererConcurrencyTest {
                 () -> assertEquals(0, bufferMetrics.bufferedBytes()),
                 () -> assertTrue(output.nonSilenceFrames() > 0),
                 () -> assertTrue(output.lastFrameId() < producedFrames.get()),
-                () -> assertEquals(PERIOD_BYTES, output.retainedBytes()),
+                () -> assertEquals(RENDER_PERIOD_BYTES, output.retainedBytes()),
                 () -> assertEquals(19_200, bufferMetrics.capacityBytes()),
                 () -> assertTrue(bufferMetrics.bufferedBytes() <= bufferMetrics.capacityBytes()),
                 () -> assertEquals(RendererState.STOPPED, rendererMetrics.state()),
@@ -165,22 +167,22 @@ class SimulatedRendererConcurrencyTest {
             AtomicLong producedFrames,
             AtomicReference<Throwable> producerFailure
     ) {
-        byte[] period = new byte[PERIOD_BYTES];
+        byte[] packet = new byte[PACKET_BYTES];
         long sequence = 0;
         try {
             for(int phase = 0; phase < ACTIVE_PHASES; phase++) {
                 coordinator.beginProducerPhase();
                 for(int write = 0; write < PERIODS_PER_ACTIVE_PHASE; write++) {
-                    encodePeriod(period, producedFrames.get());
+                    encodePacket(packet, producedFrames.get());
                     pipeline.accept(new AudioPacket(
                             sequence,
-                            sequence * 10_000L,
+                            sequence * 20_000L,
                             48_000,
                             (byte) 2,
-                            (short) 10,
-                            period
+                            (short) 20,
+                            packet
                     ));
-                    producedFrames.addAndGet(PERIOD_FRAMES);
+                    producedFrames.addAndGet(PACKET_FRAMES);
                     sequence++;
                 }
                 output.awaitRenderedPhase();
@@ -259,17 +261,17 @@ class SimulatedRendererConcurrencyTest {
         thread.join(Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
     }
 
-    private static void encodePeriod(byte[] period, long firstFrameId) {
-        for(int frameOffset = 0; frameOffset < PERIOD_FRAMES; frameOffset++) {
+    private static void encodePacket(byte[] packet, long firstFrameId) {
+        for(int frameOffset = 0; frameOffset < PACKET_FRAMES; frameOffset++) {
             int frameId = Math.toIntExact(firstFrameId + frameOffset);
             int byteOffset = frameOffset * FRAME_BYTES;
             byte low = (byte) frameId;
             byte middle = (byte) (frameId >>> 8);
             byte high = (byte) (frameId >>> 16);
-            period[byteOffset] = low;
-            period[byteOffset + 1] = middle;
-            period[byteOffset + 2] = high;
-            period[byteOffset + 3] = checksum(low, middle, high);
+            packet[byteOffset] = low;
+            packet[byteOffset + 1] = middle;
+            packet[byteOffset + 2] = high;
+            packet[byteOffset + 3] = checksum(low, middle, high);
         }
     }
 
@@ -387,7 +389,7 @@ class SimulatedRendererConcurrencyTest {
     }
 
     private static final class PatternCheckingOutput implements PcmOutput {
-        private final byte[] retainedPeriod = new byte[PERIOD_BYTES];
+        private final byte[] retainedPeriod = new byte[RENDER_PERIOD_BYTES];
         private final ProfileDeadline deadline;
         private final Semaphore renderedPhases = new Semaphore(0);
         private final AtomicReference<Throwable> validationFailure = new AtomicReference<>();
@@ -401,7 +403,7 @@ class SimulatedRendererConcurrencyTest {
         @Override
         public void write(byte[] pcm, int offset, int length) {
             try {
-                if(offset % FRAME_BYTES != 0 || length != PERIOD_BYTES) {
+                if(offset % FRAME_BYTES != 0 || length != RENDER_PERIOD_BYTES) {
                     throw new AssertionError("Output period is not exactly frame-aligned");
                 }
                 System.arraycopy(pcm, offset, retainedPeriod, 0, length);

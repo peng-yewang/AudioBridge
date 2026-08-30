@@ -4,26 +4,39 @@ import io.audiobridge.protocol.Packet;
 import io.audiobridge.protocol.message.HandshakePacket;
 import io.audiobridge.protocol.message.HandshakeResponsePacket;
 import io.audiobridge.protocol.message.HandshakeResponseStatus;
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
-import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.util.HexFormat;
 import java.util.Properties;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HandshakeGoldenVectorTest {
+    private static final Set<String> REFERENCED_VECTOR_KEYS = Set.of(
+            "request.valid",
+            "response.accepted",
+            "response.unsupported_audio_format",
+            "response.invalid_state",
+            "response.server_error"
+    );
 
     @Test
-    void validRequestGoldenVectorMatchesBothCodecDirections() throws Exception {
+    void everyLiteralHandshakeVectorHasExplicitCoverage() throws IOException {
+        Properties vectors = loadVectors();
+
+        assertEquals(vectors.stringPropertyNames(), REFERENCED_VECTOR_KEYS);
+    }
+
+    @Test
+    void validRequestMatchesLiteralBytesInBothCodecDirections() throws IOException {
         byte[] expected = vector("request.valid");
         HandshakePacket decoded = assertInstanceOf(HandshakePacket.class, decode(expected));
 
@@ -34,34 +47,45 @@ class HandshakeGoldenVectorTest {
         assertEquals((byte) 16, decoded.bitDepth());
 
         assertArrayEquals(expected, encodeBytes(new HandshakePacket(
-                0x0102030405060708L, 0x1112131415161718L, 48_000, (byte) 2, (byte) 16
+                0x0102030405060708L,
+                0x1112131415161718L,
+                48_000,
+                (byte) 2,
+                (byte) 16
         )));
     }
 
     @Test
-    void acceptedResponseGoldenVectorMatchesBothCodecDirections() throws Exception {
+    void acceptedResponseMatchesLiteralBytesInBothCodecDirections() throws IOException {
         assertResponseVector("response.accepted", HandshakeResponseStatus.ACCEPTED);
     }
 
     @Test
-    void unsupportedAudioFormatResponseGoldenVectorMatchesBothCodecDirections() throws Exception {
-        assertResponseVector("response.unsupported_audio_format", HandshakeResponseStatus.UNSUPPORTED_AUDIO_FORMAT);
+    void unsupportedAudioFormatResponseMatchesLiteralBytesInBothCodecDirections() throws IOException {
+        assertResponseVector(
+                "response.unsupported_audio_format",
+                HandshakeResponseStatus.UNSUPPORTED_AUDIO_FORMAT
+        );
     }
 
     @Test
-    void invalidStateResponseGoldenVectorMatchesBothCodecDirections() throws Exception {
+    void invalidStateResponseMatchesLiteralBytesInBothCodecDirections() throws IOException {
         assertResponseVector("response.invalid_state", HandshakeResponseStatus.INVALID_STATE);
     }
 
     @Test
-    void serverErrorResponseGoldenVectorMatchesBothCodecDirections() throws Exception {
+    void serverErrorResponseMatchesLiteralBytesInBothCodecDirections() throws IOException {
         assertResponseVector("response.server_error", HandshakeResponseStatus.SERVER_ERROR);
     }
 
-    private static void assertResponseVector(String key, HandshakeResponseStatus status) throws Exception {
+    private static void assertResponseVector(
+            String key,
+            HandshakeResponseStatus status
+    ) throws IOException {
         byte[] expected = vector(key);
         HandshakeResponsePacket decoded = assertInstanceOf(
-                HandshakeResponsePacket.class, decode(expected)
+                HandshakeResponsePacket.class,
+                decode(expected)
         );
 
         assertEquals(0x2122232425262728L, decoded.header().sequence());
@@ -84,40 +108,34 @@ class HandshakeGoldenVectorTest {
     }
 
     private static byte[] vector(String key) throws IOException {
+        String literal = loadVectors().getProperty(key);
+        assertNotNull(literal, "Missing golden vector: " + key);
+        return HexFormat.of().parseHex(literal);
+    }
+
+    private static Packet decode(byte[] bytes) {
+        ByteBuffer source = ByteBuffer.wrap(bytes);
+        Packet packet = new PacketCodec().decodeNext(source);
+        assertNotNull(packet);
+        assertFalse(source.hasRemaining());
+        return packet;
+    }
+
+    private static byte[] encodeBytes(Packet packet) {
+        PacketCodec codec = new PacketCodec();
+        ByteBuffer destination = ByteBuffer.allocate(codec.encodedLength(packet));
+        codec.encode(packet, destination);
+        return destination.array();
+    }
+
+    private static Properties loadVectors() throws IOException {
         Properties vectors = new Properties();
-        try(InputStream stream = HandshakeGoldenVectorTest.class.getResourceAsStream(
+        try (InputStream stream = HandshakeGoldenVectorTest.class.getResourceAsStream(
                 "/golden/handshake-v1.properties"
         )) {
             assertNotNull(stream);
             vectors.load(stream);
         }
-        return HexFormat.of().parseHex(vectors.getProperty(key));
-    }
-
-    private static Packet decode(byte[] bytes) {
-        EmbeddedChannel decoder = new EmbeddedChannel(new PacketDecoder());
-        try {
-            assertTrue(decoder.writeInbound(Unpooled.wrappedBuffer(bytes)));
-            return decoder.readInbound();
-        } finally {
-            decoder.finishAndReleaseAll();
-        }
-    }
-
-    private static byte[] encodeBytes(Packet packet) {
-        EmbeddedChannel encoder = new EmbeddedChannel(new PacketEncoder());
-        try {
-            assertTrue(encoder.writeOutbound(packet));
-            ByteBuf encoded = encoder.readOutbound();
-            try {
-                byte[] bytes = new byte[encoded.readableBytes()];
-                encoded.readBytes(bytes);
-                return bytes;
-            } finally {
-                encoded.release();
-            }
-        } finally {
-            encoder.finishAndReleaseAll();
-        }
+        return vectors;
     }
 }

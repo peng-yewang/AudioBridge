@@ -11,6 +11,9 @@ import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 public final class AudioPipeline {
+    private static final short CANONICAL_FRAME_DURATION_MS = 20;
+    private static final int CANONICAL_PCM_LENGTH_BYTES = 3_840;
+
     private final PcmAudioFormat format;
     private final PcmRingBuffer buffer;
     private final Lock acceptLock;
@@ -138,10 +141,15 @@ public final class AudioPipeline {
         if(channels != format.channels()) {
             throw new IllegalArgumentException("Unsupported channel count: " + channels);
         }
-        int pcmLength = packet.pcmData().length;
-        if(pcmLength % format.frameSizeBytes() != 0) {
+        if(packet.frameDuration() != CANONICAL_FRAME_DURATION_MS) {
             throw new IllegalArgumentException(
-                    "PCM length must align to " + format.frameSizeBytes() + " bytes: " + pcmLength
+                    "Frame duration must be exactly 20 ms: " + packet.frameDuration()
+            );
+        }
+        int pcmLength = packet.pcmData().length;
+        if(pcmLength != CANONICAL_PCM_LENGTH_BYTES) {
+            throw new IllegalArgumentException(
+                    "PCM length must be exactly 3840 bytes: " + pcmLength
             );
         }
     }
